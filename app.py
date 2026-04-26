@@ -26,9 +26,11 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 MODEL_NAME = "gemini-2.0-flash"
 
 if GEMINI_API_KEY and GEMINI_API_KEY != "YOUR_API_KEY_HERE":
+    print("Gemini API Key detected.")
     genai.configure(api_key=GEMINI_API_KEY)
     model = genai.GenerativeModel(MODEL_NAME)
 else:
+    print("WARNING: Gemini API Key is MISSING or default.")
     model = None
 
 # ==========================================
@@ -192,6 +194,7 @@ def upload_file():
         return jsonify({"english_text": full_text})
         
     except Exception as e:
+        print(f"PDF Extraction Error: {str(e)}")
         return jsonify({"error": f"PDF Extraction Error: {str(e)}"}), 500
 
 def translate_with_retry(text, retries=3, delay=5):
@@ -292,6 +295,7 @@ def translate_text():
             
         return jsonify({"bengali_text": "\n\n".join(translated_chunks)})
     except Exception as e:
+        print(f"AI Translation Error: {str(e)}")
         return jsonify({"error": f"AI Translation Error: {str(e)}"}), 500
 
 def get_question_blocks(text):
