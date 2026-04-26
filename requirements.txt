@@ -1,0 +1,7 @@
+flask
+pymupdf
+google-generativeai
+fpdf2
+python-dotenv
+groq
+gunicorn
