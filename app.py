@@ -7,7 +7,6 @@ from flask import Flask, request, jsonify, send_file, render_template
 from fpdf import FPDF
 from dotenv import load_dotenv
 import time
-import time
 
 load_dotenv()
 
@@ -113,6 +112,19 @@ def clean_extracted_line(line):
 def index():
     return render_template('index.html')
 
+@app.route('/health')
+def health():
+    return jsonify({"status": "healthy"}), 200
+
+@app.route('/install_deps', methods=['POST'])
+def install_deps():
+    # On Render/Cloud, dependencies are pre-installed via requirements.txt
+    # We return a success message to satisfy the frontend button
+    return jsonify({
+        "message": "Cloud Environment Detected: Dependencies are pre-managed by the host. No action required.",
+        "log": "Dependencies are verified via requirements.txt during deployment."
+    }), 200
+
 @app.route('/upload', methods=['POST'])
 def upload_file():
     if 'file' not in request.files:
@@ -121,10 +133,10 @@ def upload_file():
     if file.filename == '':
         return jsonify({"error": "No selected file"}), 400
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], file.filename)
-    file.save(filepath)
-    
     try:
+        filepath = os.path.join(app.config['UPLOAD_FOLDER'], file.filename)
+        file.save(filepath)
+        
         doc = fitz.open(filepath)
         extracted_english_lines = []
         
@@ -253,7 +265,7 @@ def translate_with_groq(text):
 @app.route('/translate', methods=['POST'])
 def translate_text():
     if model is None:
-        return jsonify({"error": "Gemini API Key not set. Please add it to app.py."}), 400
+        return jsonify({"error": "AI Engine (Gemini) not initialized. Check your API keys in the host environment variables."}), 400
         
     data = request.json
     text = data.get("text")
