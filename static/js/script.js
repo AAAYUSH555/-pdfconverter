@@ -82,6 +82,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: formData
             });
 
+            if (!response.ok) {
+                const text = await response.text();
+                if (text.includes('<html>')) {
+                    throw new Error(`Server Error (${response.status}): The server returned an HTML page instead of data. This often means the app crashed or the route is missing.`);
+                }
+                const errData = JSON.parse(text);
+                throw new Error(errData.error || 'Upload failed');
+            }
+
             const data = await response.json();
             if (data.error) throw new Error(data.error);
 
@@ -115,6 +124,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ text, engine })
             });
+
+            if (!response.ok) {
+                const errorText = await response.text();
+                if (errorText.includes('<html>')) {
+                    throw new Error(`Server Error (${response.status}): The server returned an HTML page. This might be a timeout or a crash.`);
+                }
+                const errData = JSON.parse(errorText);
+                throw new Error(errData.error || 'Translation failed');
+            }
 
             const data = await response.json();
             if (data.error) throw new Error(data.error);
@@ -189,6 +207,16 @@ document.addEventListener('DOMContentLoaded', () => {
             showLoader('Installing required libraries... this may take a minute.');
             try {
                 const response = await fetch('/install_deps', { method: 'POST' });
+                
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    if (errorText.includes('<html>')) {
+                        throw new Error(`Route not found or server error (${response.status}).`);
+                    }
+                    const errData = JSON.parse(errorText);
+                    throw new Error(errData.error || 'Installation failed');
+                }
+
                 const data = await response.json();
                 if (data.error) {
                     alert('Installation Problem:\n' + data.log);
