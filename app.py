@@ -7,6 +7,7 @@ from flask import Flask, request, jsonify, send_file, render_template
 from fpdf import FPDF
 from dotenv import load_dotenv
 import time
+import traceback
 
 load_dotenv()
 
@@ -106,6 +107,34 @@ def clean_extracted_line(line):
             return ""
             
     return line
+
+
+@app.errorhandler(Exception)
+def handle_exception(e):
+    # Pass through HTTP errors
+    if hasattr(e, 'code') and e.code < 500:
+        return jsonify({"error": str(e)}), e.code
+    
+    # Capture the full traceback
+    tb = traceback.format_exc()
+    print(f"CRITICAL ERROR:\n{tb}")
+    
+    return jsonify({
+        "error": "Internal Server Error",
+        "details": str(e),
+        "traceback": tb
+    }), 500
+
+
+@app.route('/test_ai')
+def test_ai():
+    if model is None:
+        return jsonify({"error": "Gemini not initialized"}), 400
+    try:
+        response = model.generate_content("Say 'Gemini is working'")
+        return jsonify({"result": response.text})
+    except Exception as e:
+        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
 
 
 @app.route('/')
@@ -227,6 +256,9 @@ def translate_with_retry(text, retries=3, delay=5):
     for i in range(retries):
         try:
             response = model.generate_content(prompt)
+            if not response or not hasattr(response, 'text'):
+                # Handle potential safety filter blocks
+                return "Error: Translation was blocked by AI safety filters or returned empty."
             return response.text
         except Exception as e:
             if "429" in str(e) and i < retries - 1:
@@ -274,8 +306,8 @@ def translate_text():
     if not text:
         return jsonify({"error": "No text provided"}), 400
     
-    # Split text into chunks of ~3000 characters to stay within free tier limits
-    chunk_size = 3000
+    # Split text into chunks of ~10,000 characters to stay within free tier limits while being fast
+    chunk_size = 10000
     chunks = [text[i:i+chunk_size] for i in range(0, len(text), chunk_size)]
     
     translated_chunks = []
@@ -301,9 +333,6 @@ def translate_text():
                 translated_chunks.append(translated_text)
             else:
                 raise Exception(f"The selected engine ({engine}) failed to translate this chunk.")
-                
-            # Small delay between chunks
-            time.sleep(1)
             
         return jsonify({"bengali_text": "\n\n".join(translated_chunks)})
     except Exception as e:
