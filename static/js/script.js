@@ -92,7 +92,10 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             const data = await response.json();
-            if (data.error) throw new Error(data.error);
+            if (data.error) {
+                const msg = data.traceback ? `${data.error}\n\nTraceback:\n${data.traceback}` : data.error;
+                throw new Error(msg);
+            }
 
             englishTextArea.value = data.english_text;
             uploadSection.classList.add('hidden');
@@ -135,7 +138,10 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             const data = await response.json();
-            if (data.error) throw new Error(data.error);
+            if (data.error) {
+                const msg = data.traceback ? `${data.error}\n\nTraceback:\n${data.traceback}` : data.error;
+                throw new Error(msg);
+            }
 
             bengaliTextArea.value = data.bengali_text;
         } catch (err) {
