@@ -419,8 +419,12 @@ def generate_pdf():
             eng = eng_blocks[i] if i < len(eng_blocks) else ""
             ben = ben_blocks[i] if i < len(ben_blocks) else ""
             
+            # Clean English text for latin-1 core font BEFORE measuring and printing
+            # This prevents UnicodeEncodeError for smart quotes like '\u2019'
+            eng_clean = eng.encode('latin-1', 'ignore').decode('latin-1')
+            
             # Estimate block height to avoid splitting columns over a page break
-            eng_h = get_text_height(eng, "helvetica", 10, 90, 7)
+            eng_h = get_text_height(eng_clean, "helvetica", 10, 90, 7)
             ben_h = get_text_height(ben, "Bengali", 10, 95, 7) if has_font else 0
             max_h = max(eng_h, ben_h)
             
@@ -436,7 +440,7 @@ def generate_pdf():
             # Print English (Left)
             pdf.set_font("helvetica", size=10)
             pdf.set_xy(10, y_start)
-            pdf.multi_cell(90, 7, text=eng.encode('latin-1', 'ignore').decode('latin-1'))
+            pdf.multi_cell(90, 7, text=eng_clean)
             y_eng = pdf.get_y()
             
             # Print Bengali (Right)
