@@ -177,7 +177,18 @@ document.addEventListener('DOMContentLoaded', () => {
                 })
             });
 
-            if (!response.ok) throw new Error('Failed to generate PDF');
+            if (!response.ok) {
+                let errMsg = 'Failed to generate PDF';
+                try {
+                    const errData = await response.json();
+                    errMsg = errData.error || errMsg;
+                    if (errData.traceback) errMsg += '\n\n' + errData.traceback;
+                } catch (e) {
+                    const text = await response.text();
+                    errMsg = text || errMsg;
+                }
+                throw new Error(errMsg);
+            }
 
             const blob = await response.blob();
             
@@ -285,9 +296,27 @@ document.addEventListener('DOMContentLoaded', () => {
     function showLoader(msg) {
         loaderMsg.textContent = msg;
         loader.classList.remove('hidden');
+        loader.classList.add('fade-in');
     }
 
     function hideLoader() {
+        loader.classList.remove('fade-in');
         loader.classList.add('hidden');
     }
+
+    window.copyText = (areaId) => {
+        const area = document.getElementById(areaId);
+        area.select();
+        document.execCommand('copy');
+        
+        // Show temporary feedback on button
+        const btn = event.target;
+        const originalText = btn.textContent;
+        btn.textContent = 'Copied!';
+        btn.style.color = 'var(--acc-cyan)';
+        setTimeout(() => {
+            btn.textContent = originalText;
+            btn.style.color = '';
+        }, 2000);
+    };
 });
