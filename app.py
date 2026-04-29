@@ -472,7 +472,8 @@ def generate_pdf():
         pdf.set_font("helvetica", size=11)
         pdf.multi_cell(0, 8, txt=english_text.encode('latin-1', 'ignore').decode('latin-1'))
     
-    output_name = "translated_result.pdf"
+    import uuid
+    output_name = f"translated_result_{uuid.uuid4().hex[:6]}.pdf"
     output_path = os.path.join(app.config['UPLOAD_FOLDER'], output_name)
     pdf.output(output_path)
     
