@@ -244,9 +244,10 @@ def translate_with_retry(text, retries=3, delay=5):
         "Translate this English exam/document into professional Bengali. "
         "IMPORTANT RULES:\n"
         "1. Strictly maintain the structure of questions and options.\n"
-        "2. Keep option letters (a, b, c, d) and numbers identical to the source.\n"
-        "3. Output ONLY the translated text, no conversational filler.\n"
-        "4. Standard format:\n"
+        "2. Keep ALL option letters (a, b, c, d) and question numbers (e.g., 1., 2., 3.) identical to the source.\n"
+        "3. Output ONLY the translated text, no conversational filler or intro/outro.\n"
+        "4. DO NOT omit any text. Every sentence must be translated.\n"
+        "5. Standard format:\n"
         "   Number. Question Text\n"
         "   (a) Option text (b) Option text\n"
         "   (c) Option text (d) Option text\n\n"
@@ -275,9 +276,16 @@ def translate_with_groq(text):
         return None
         
     prompt = (
-        "Translate this English text into professional Bengali. "
-        "Maintain the structure of questions and options (A, B, C, D) if they exist. "
-        "Keep the tone formal and legal/professional. \n\n"
+        "Translate this English exam/document into professional Bengali. "
+        "IMPORTANT RULES:\n"
+        "1. Strictly maintain the structure of questions and options.\n"
+        "2. Keep ALL option letters (a, b, c, d) and question numbers (e.g., 1., 2., 3.) identical to the source.\n"
+        "3. Output ONLY the translated text, no conversational filler or intro/outro.\n"
+        "4. DO NOT omit any text. Every sentence must be translated.\n"
+        "5. Standard format:\n"
+        "   Number. Question Text\n"
+        "   (a) Option text (b) Option text\n"
+        "   (c) Option text (d) Option text\n\n"
         f"Text to translate:\n{text}"
     )
     
@@ -306,8 +314,8 @@ def translate_text():
     if not text:
         return jsonify({"error": "No text provided"}), 400
     
-    # Split text into chunks of ~10,000 characters to stay within free tier limits while being fast
-    chunk_size = 10000
+    # Split text into chunks of ~5,000 characters to ensure the AI has enough space to complete the translation without truncation
+    chunk_size = 5000
     chunks = [text[i:i+chunk_size] for i in range(0, len(text), chunk_size)]
     
     translated_chunks = []
@@ -387,16 +395,43 @@ def generate_pdf():
         pdf.cell(90, 8, "অনূদিত বাংলা", border='B', align='L')
         pdf.ln(12)
         
+        def get_text_height(text, font_family, font_size, width, line_height):
+            pdf.set_font(font_family, size=font_size)
+            lines = 0
+            for paragraph in text.split('\n'):
+                if not paragraph:
+                    lines += 1
+                    continue
+                words = paragraph.split(' ')
+                current_width = 0
+                for word in words:
+                    word_width = pdf.get_string_width(word + ' ')
+                    if current_width + word_width > width:
+                        lines += 1
+                        current_width = word_width
+                    else:
+                        current_width += word_width
+                lines += 1
+            return lines * line_height
+
         max_blocks = max(len(eng_blocks), len(ben_blocks))
         for i in range(max_blocks):
             eng = eng_blocks[i] if i < len(eng_blocks) else ""
             ben = ben_blocks[i] if i < len(ben_blocks) else ""
             
+            # Estimate block height to avoid splitting columns over a page break
+            eng_h = get_text_height(eng, "helvetica", 10, 90, 7)
+            ben_h = get_text_height(ben, "Bengali", 10, 95, 7) if has_font else 0
+            max_h = max(eng_h, ben_h)
+            
             y_start = pdf.get_y()
-            # If we are near the bottom, just start a new page
-            if y_start > 250:
+            # If the block won't fit on this page, move to next
+            if y_start + max_h > 275:
                 pdf.add_page()
                 y_start = pdf.get_y()
+            
+            # Temporarily disable auto page break so set_xy doesn't misbehave
+            pdf.set_auto_page_break(auto=False)
             
             # Print English (Left)
             pdf.set_font("helvetica", size=10)
@@ -413,6 +448,7 @@ def generate_pdf():
             else:
                 y_ben = y_start
             
+            pdf.set_auto_page_break(auto=True, margin=15)
             # Reset to the bottom of the tallest column before the next block
             pdf.set_y(max(y_eng, y_ben) + 8)
 
