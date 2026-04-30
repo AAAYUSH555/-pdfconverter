@@ -348,14 +348,13 @@ def translate_text():
         return jsonify({"error": f"AI Translation Error: {str(e)}"}), 500
 
 def get_question_blocks(text):
-    """Splits text into chunks starting with a question number (e.g., '1.', '2.')."""
-    # Regex to find 'Digit followed by a dot' at the start of a line
-    # We use a non-greedy split to keep the numbers
-    blocks = re.split(r'(?m)^(\d+\..*)', text)
+    """Splits text into chunks starting with a question number (e.g., '1.', '2.', '১।')."""
+    # Regex to find numbers (English or Bengali) followed by a dot, bracket, or daari,
+    # at the start of a line (ignoring leading whitespace/markdown)
+    blocks = re.split(r'(?m)^\s*(?:\*\*|__)?(\d+[.)।].*)', text)
     
     result = []
-    # Re-assemble blocks (split separates the separator and the content)
-    # blocks[0] is usually empty or header. blocks[1] is "1. ...", blocks[2] is following lines, etc.
+    # Re-assemble blocks
     if blocks and blocks[0].strip():
         result.append(blocks[0].strip())
         
@@ -414,10 +413,40 @@ def generate_pdf():
                 lines += 1
             return lines * line_height
 
-        max_blocks = max(len(eng_blocks), len(ben_blocks))
-        for i in range(max_blocks):
-            eng = eng_blocks[i] if i < len(eng_blocks) else ""
-            ben = ben_blocks[i] if i < len(ben_blocks) else ""
+        def map_blocks_by_number(blocks):
+            bengali_to_english = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+            mapping = {}
+            unmatched = []
+            
+            for b in blocks:
+                match = re.search(r'^\s*(?:\*\*|__)?(\d+)[.)।]', b)
+                if match:
+                    num_str = match.group(1).translate(bengali_to_english)
+                    mapping[int(num_str)] = b
+                elif b.strip():
+                    unmatched.append(b)
+            return mapping, unmatched
+
+        eng_map, eng_unmatched = map_blocks_by_number(eng_blocks)
+        ben_map, ben_unmatched = map_blocks_by_number(ben_blocks)
+        
+        all_nums = sorted(list(set(eng_map.keys()) | set(ben_map.keys())))
+        
+        paired_blocks = []
+        
+        # Add unmatched headers first
+        max_unmatched = max(len(eng_unmatched), len(ben_unmatched))
+        for i in range(max_unmatched):
+            e_text = eng_unmatched[i] if i < len(eng_unmatched) else ""
+            b_text = ben_unmatched[i] if i < len(ben_unmatched) else ""
+            paired_blocks.append((e_text, b_text))
+            
+        for num in all_nums:
+            e_text = eng_map.get(num, "")
+            b_text = ben_map.get(num, "")
+            paired_blocks.append((e_text, b_text))
+
+        for eng, ben in paired_blocks:
             
             # Clean English text for latin-1 core font BEFORE measuring and printing
             # This prevents UnicodeEncodeError for smart quotes like '\u2019'
@@ -426,7 +455,7 @@ def generate_pdf():
             # Estimate block height to avoid splitting columns over a page break
             eng_h = get_text_height(eng_clean, "helvetica", 10, 90, 7)
             ben_h = get_text_height(ben, "Bengali", 10, 95, 7) if has_font else 0
-            max_h = max(eng_h, ben_h)
+            max_h = max(eng_h, ben_h) + 15  # Added safety margin to prevent bottom edge spillover
             
             y_start = pdf.get_y()
             # If the block won't fit on this page, move to next
