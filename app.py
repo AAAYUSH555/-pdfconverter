@@ -259,7 +259,23 @@ def translate_text():
     except Exception as e:
         print(f"AI Translation Error: {str(e)}")
         return jsonify({"error": f"AI Translation Error: {str(e)}"}), 500
-
+def sanitize_for_pdf(text):
+    """Remove or replace Unicode characters that helvetica font can't encode."""
+    # Replace smart quotes and other special Unicode characters
+    replacements = {
+        '\u2019': "'",   # Right single quotation mark
+        '\u2018': "'",   # Left single quotation mark
+        '\u201D': '"',   # Right double quotation mark
+        '\u201C': '"',   # Left double quotation mark
+        '\u2013': '-',   # En dash
+        '\u2014': '-',   # Em dash
+        '\u2010': '-',   # Hyphen
+        '\u00A0': ' ',   # Non-breaking space
+        '\u2026': '...',  # Ellipsis
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    return text
 def get_question_blocks(text):
     """Splits text into chunks starting with a question number (e.g., '1.', '2.', '১।')."""
     # Regex to find numbers (English or Bengali) followed by a dot, bracket, or daari,
@@ -327,7 +343,8 @@ def generate_pdf():
             # English column
             pdf.set_xy(margin, current_y)
             pdf.set_font("helvetica", size=9)
-            pdf.multi_cell(col_width, line_height, txt=eng_line, border=0)
+            sanitized_eng = sanitize_for_pdf(eng_line)
+            pdf.multi_cell(col_width, line_height, txt=sanitized_eng, border=0)
             
             # Bengali column
             pdf.set_xy(margin + col_width + 3, current_y)
@@ -363,7 +380,7 @@ def generate_pdf():
         pdf.cell(0, 10, "Extracted English Text", ln=True, align='C')
         pdf.ln(5)
         pdf.set_font("helvetica", size=10)
-        english_safe = english_text.encode('latin-1', 'ignore').decode('latin-1')
+        english_safe = sanitize_for_pdf(english_text)
         pdf.multi_cell(0, 5, txt=english_safe)
     
     import uuid
