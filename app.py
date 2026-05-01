@@ -1,12 +1,10 @@
 import os
 import re
 import fitz  # PyMuPDF
-import google.generativeai as genai
 from groq import Groq
 from flask import Flask, request, jsonify, send_file, render_template
 from fpdf import FPDF
 from dotenv import load_dotenv
-import time
 import traceback
 
 load_dotenv()
@@ -16,25 +14,7 @@ app.config['UPLOAD_FOLDER'] = 'uploads'
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
 # ==========================================
-# Gemini API Configuration
-# THE API KEY IS NOW LOADED FROM THE .env FILE
-# ==========================================
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-# ==========================================
-
-# Use 'gemini-2.0-flash' which is verified to be available in your account (as of 2026).
-MODEL_NAME = "gemini-2.0-flash"
-
-if GEMINI_API_KEY and GEMINI_API_KEY != "YOUR_API_KEY_HERE":
-    print("Gemini API Key detected.")
-    genai.configure(api_key=GEMINI_API_KEY)
-    model = genai.GenerativeModel(MODEL_NAME)
-else:
-    print("WARNING: Gemini API Key is MISSING or default.")
-    model = None
-
-# ==========================================
-# Groq API Configuration (Backup Engine)
+# Groq API Configuration
 # ==========================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = "llama-3.3-70b-versatile"
@@ -126,17 +106,6 @@ def handle_exception(e):
     }), 500
 
 
-@app.route('/test_ai')
-def test_ai():
-    if model is None:
-        return jsonify({"error": "Gemini not initialized"}), 400
-    try:
-        response = model.generate_content("Say 'Gemini is working'")
-        return jsonify({"result": response.text})
-    except Exception as e:
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
-
-
 @app.route('/')
 def index():
     return render_template('index.html')
@@ -144,15 +113,6 @@ def index():
 @app.route('/health')
 def health():
     return jsonify({"status": "healthy"}), 200
-
-@app.route('/install_deps', methods=['POST'])
-def install_deps():
-    # On Render/Cloud, dependencies are pre-installed via requirements.txt
-    # We return a success message to satisfy the frontend button
-    return jsonify({
-        "message": "Cloud Environment Detected: Dependencies are pre-managed by the host. No action required.",
-        "log": "Dependencies are verified via requirements.txt during deployment."
-    }), 200
 
 @app.route('/upload', methods=['POST'])
 def upload_file():
@@ -238,38 +198,6 @@ def upload_file():
         print(f"PDF Extraction Error: {str(e)}")
         return jsonify({"error": f"PDF Extraction Error: {str(e)}"}), 500
 
-def translate_with_retry(text, retries=3, delay=5):
-    """Translates text with a simple exponential backoff for 429 errors."""
-    prompt = (
-        "Translate this English exam/document into professional Bengali. "
-        "IMPORTANT RULES:\n"
-        "1. Strictly maintain the structure of questions and options.\n"
-        "2. Keep ALL option letters (a, b, c, d) and question numbers (e.g., 1., 2., 3.) identical to the source.\n"
-        "3. Output ONLY the translated text, no conversational filler or intro/outro.\n"
-        "4. DO NOT omit any text. Every sentence must be translated.\n"
-        "5. Standard format:\n"
-        "   Number. Question Text\n"
-        "   (a) Option text (b) Option text\n"
-        "   (c) Option text (d) Option text\n\n"
-        f"Text to translate:\n{text}"
-    )
-    
-    for i in range(retries):
-        try:
-            response = model.generate_content(prompt)
-            if not response or not hasattr(response, 'text'):
-                # Handle potential safety filter blocks
-                return "Error: Translation was blocked by AI safety filters or returned empty."
-            return response.text
-        except Exception as e:
-            if "429" in str(e) and i < retries - 1:
-                print(f"Rate limit hit. Retrying in {delay}s...")
-                time.sleep(delay)
-                delay *= 2  # Exponential backoff
-            else:
-                raise e
-    return None
-
 def translate_with_groq(text):
     """Fallback translation using Groq (Llama 3)."""
     if not groq_client:
@@ -304,12 +232,11 @@ def translate_with_groq(text):
 
 @app.route('/translate', methods=['POST'])
 def translate_text():
-    if model is None:
-        return jsonify({"error": "AI Engine (Gemini) not initialized. Check your API keys in the host environment variables."}), 400
+    if groq_client is None:
+        return jsonify({"error": "Groq API not initialized. Check your GROQ_API_KEY in environment variables."}), 400
         
     data = request.json
     text = data.get("text")
-    engine = data.get("engine", "auto") # Default to auto fallback
     
     if not text:
         return jsonify({"error": "No text provided"}), 400
@@ -321,26 +248,12 @@ def translate_text():
     translated_chunks = []
     try:
         for chunk in chunks:
-            translated_text = None
-            
-            # --- AI Selection Logic ---
-            if engine == "gemini":
-                translated_text = translate_with_retry(chunk)
-            elif engine == "groq":
-                translated_text = translate_with_groq(chunk)
-            else: # "auto" fallback mode
-                try:
-                    translated_text = translate_with_retry(chunk)
-                except Exception as gemini_err:
-                    print(f"Gemini failed: {str(gemini_err)}. Attempting Groq fallback...")
-                
-                if not translated_text and groq_client:
-                    translated_text = translate_with_groq(chunk)
+            translated_text = translate_with_groq(chunk)
             
             if translated_text:
                 translated_chunks.append(translated_text)
             else:
-                raise Exception(f"The selected engine ({engine}) failed to translate this chunk.")
+                raise Exception("Groq translation failed for this chunk.")
             
         return jsonify({"bengali_text": "\n\n".join(translated_chunks)})
     except Exception as e:
@@ -370,38 +283,88 @@ def generate_pdf():
     data = request.json
     english_text = data.get("english_text", "")
     bengali_text = data.get("bengali_text", "")
+    layout = data.get("layout", "side-by-side")
     
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     
     font_path = os.path.join("fonts", "NotoSansBengali-Regular.ttf")
     has_font = os.path.exists(font_path)
-
-    # PAGE 1: ENGLISH
-    pdf.add_page()
-    pdf.set_font("helvetica", "B", 16)
-    pdf.cell(0, 10, "Extracted English Text", ln=True, align='C')
-    pdf.ln(10)
-    pdf.set_font("helvetica", size=11)
-    # Ensure English text can be encoded in latin-1 (FPDF's default for helvetica)
-    english_safe = english_text.encode('latin-1', 'ignore').decode('latin-1')
-    pdf.multi_cell(0, 10, txt=english_safe)
-
-    # PAGE 2: BENGALI
-    pdf.add_page()
-    if has_font:
-        pdf.add_font("Bengali", "", font_path)
-        pdf.set_font("Bengali", size=16)
-        pdf.cell(0, 10, "অনূদিত বাংলা টেক্সট (Translated Bengali Text)", ln=True, align='C')
-        pdf.ln(10)
-        pdf.set_font("Bengali", size=12)
-    else:
-        pdf.set_font("helvetica", "B", 16)
-        pdf.cell(0, 10, "Translated Bengali Text (Font Missing)", ln=True, align='C')
-        pdf.ln(10)
-        pdf.set_font("helvetica", size=11)
+    
+    if layout == "side-by-side":
+        # Side-by-side bilingual layout
+        pdf.add_page()
+        margin = 12
+        col_width = (pdf.w - (margin * 2) - 3) / 2  # Two columns with gap
+        line_height = 5
         
-    pdf.multi_cell(0, 10, txt=bengali_text)
+        # Title
+        pdf.set_xy(margin, margin)
+        pdf.set_font("helvetica", "B", 11)
+        pdf.cell(pdf.w - (margin * 2), 8, "English - Bengali Translation", ln=True, align='C')
+        pdf.ln(3)
+        
+        # Split texts into lines
+        english_lines = [line if line.strip() else " " for line in english_text.split('\n')]
+        bengali_lines = [line if line.strip() else " " for line in bengali_text.split('\n')]
+        max_lines = max(len(english_lines), len(bengali_lines))
+        
+        # Add Bengali font if available
+        if has_font:
+            pdf.add_font("Bengali", "", font_path)
+        
+        # Render line by line
+        current_y = pdf.get_y()
+        for i in range(max_lines):
+            # Check page break
+            if current_y > pdf.h - 20:
+                pdf.add_page()
+                current_y = margin + 5
+            
+            eng_line = english_lines[i] if i < len(english_lines) else ""
+            ben_line = bengali_lines[i] if i < len(bengali_lines) else ""
+            
+            # English column
+            pdf.set_xy(margin, current_y)
+            pdf.set_font("helvetica", size=9)
+            pdf.multi_cell(col_width, line_height, txt=eng_line, border=0)
+            
+            # Bengali column
+            pdf.set_xy(margin + col_width + 3, current_y)
+            if has_font:
+                pdf.set_font("Bengali", size=10)
+            else:
+                pdf.set_font("helvetica", size=9)
+            pdf.multi_cell(col_width, line_height, txt=ben_line, border=0)
+            
+            # Move to next line
+            current_y += line_height + 0.5
+    else:
+        # Standard layout: Bengali first, then English
+        # PAGE 1: BENGALI
+        pdf.add_page()
+        if has_font:
+            pdf.add_font("Bengali", "", font_path)
+            pdf.set_font("Bengali", "B", 14)
+            pdf.cell(0, 10, "অনূদিত বাংলা টেক্সট", ln=True, align='C')
+            pdf.ln(5)
+            pdf.set_font("Bengali", size=11)
+        else:
+            pdf.set_font("helvetica", "B", 14)
+            pdf.cell(0, 10, "Bengali Translation", ln=True, align='C')
+            pdf.ln(5)
+            pdf.set_font("helvetica", size=10)
+        
+        pdf.multi_cell(0, 5, txt=bengali_text)
+        
+        # PAGE 2: ENGLISH
+        pdf.add_page()
+        pdf.set_font("helvetica", "B", 14)
+        pdf.cell(0, 10, "Extracted English Text", ln=True, align='C')
+        pdf.ln(5)
+        pdf.set_font("helvetica", size=10)
+        english_safe = english_text.encode('latin-1', 'ignore').decode('latin-1')
+        pdf.multi_cell(0, 5, txt=english_safe)
     
     import uuid
     output_name = f"translated_result_{uuid.uuid4().hex[:6]}.pdf"
