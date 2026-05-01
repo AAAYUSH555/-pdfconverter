@@ -329,7 +329,7 @@ def generate_pdf():
         if has_font:
             pdf.add_font("Bengali", "", font_path)
         
-        # Render line by line
+        # Render line by line with proper height tracking
         current_y = pdf.get_y()
         for i in range(max_lines):
             # Check page break
@@ -340,22 +340,35 @@ def generate_pdf():
             eng_line = english_lines[i] if i < len(english_lines) else ""
             ben_line = bengali_lines[i] if i < len(bengali_lines) else ""
             
-            # English column
+            # Detect if this is a question start for spacing
+            is_question_start = eng_line.strip() and re.match(r'^\d+[\.\)]\s', eng_line.strip())
+            question_spacing = 2 if is_question_start and i > 0 else 0
+            current_y += question_spacing
+            
+            # English column - measure height
             pdf.set_xy(margin, current_y)
             pdf.set_font("helvetica", size=9)
             sanitized_eng = sanitize_for_pdf(eng_line)
-            pdf.multi_cell(col_width, line_height, txt=sanitized_eng, border=0)
             
-            # Bengali column
-            pdf.set_xy(margin + col_width + 3, current_y)
+            # Get height of English text
+            multi_cell_start_y = pdf.get_y()
+            pdf.multi_cell(col_width, line_height, txt=sanitized_eng, border=0)
+            eng_height = pdf.get_y() - multi_cell_start_y
+            
+            # Bengali column at same starting Y
+            pdf.set_xy(margin + col_width + 3, multi_cell_start_y)
             if has_font:
                 pdf.set_font("Bengali", size=10)
             else:
                 pdf.set_font("helvetica", size=9)
-            pdf.multi_cell(col_width, line_height, txt=ben_line, border=0)
             
-            # Move to next line
-            current_y += line_height + 0.5
+            multi_cell_start_ben_y = pdf.get_y()
+            pdf.multi_cell(col_width, line_height, txt=ben_line, border=0)
+            ben_height = pdf.get_y() - multi_cell_start_ben_y
+            
+            # Move to next line using maximum height
+            max_height = max(eng_height, ben_height)
+            current_y = multi_cell_start_y + max_height + 1
     else:
         # Standard layout: Bengali first, then English
         # PAGE 1: BENGALI
@@ -372,7 +385,14 @@ def generate_pdf():
             pdf.ln(5)
             pdf.set_font("helvetica", size=10)
         
-        pdf.multi_cell(0, 5, txt=bengali_text)
+        # Add spacing between questions in Bengali
+        bengali_para_lines = bengali_text.split('\n')
+        for line in bengali_para_lines:
+            if line.strip():
+                pdf.multi_cell(0, 5, txt=line)
+                # Add extra space after question numbers
+                if re.match(r'^\d+[\.\)।]', line.strip()):
+                    pdf.ln(1)
         
         # PAGE 2: ENGLISH
         pdf.add_page()
@@ -380,8 +400,16 @@ def generate_pdf():
         pdf.cell(0, 10, "Extracted English Text", ln=True, align='C')
         pdf.ln(5)
         pdf.set_font("helvetica", size=10)
-        english_safe = sanitize_for_pdf(english_text)
-        pdf.multi_cell(0, 5, txt=english_safe)
+        
+        # Add spacing between questions in English
+        english_para_lines = english_text.split('\n')
+        for line in english_para_lines:
+            if line.strip():
+                english_safe = sanitize_for_pdf(line)
+                pdf.multi_cell(0, 5, txt=english_safe)
+                # Add extra space after question numbers
+                if re.match(r'^\d+[\.\)।]', line.strip()):
+                    pdf.ln(1)
     
     import uuid
     output_name = f"translated_result_{uuid.uuid4().hex[:6]}.pdf"
