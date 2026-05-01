@@ -370,140 +370,38 @@ def generate_pdf():
     data = request.json
     english_text = data.get("english_text", "")
     bengali_text = data.get("bengali_text", "")
-    layout = data.get("layout", "side-by-side") # default to side-by-side
     
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     
-    # Load Fonts
     font_path = os.path.join("fonts", "NotoSansBengali-Regular.ttf")
     has_font = os.path.exists(font_path)
+
+    # PAGE 1: ENGLISH
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 16)
+    pdf.cell(0, 10, "Extracted English Text", ln=True, align='C')
+    pdf.ln(10)
+    pdf.set_font("helvetica", size=11)
+    # Ensure English text can be encoded in latin-1 (FPDF's default for helvetica)
+    english_safe = english_text.encode('latin-1', 'ignore').decode('latin-1')
+    pdf.multi_cell(0, 10, txt=english_safe)
+
+    # PAGE 2: BENGALI
+    pdf.add_page()
     if has_font:
         pdf.add_font("Bengali", "", font_path)
-
-    if layout == "side-by-side":
-        # Block-based Pairing (Ensures perfect vertical alignment)
-        eng_blocks = get_question_blocks(english_text)
-        ben_blocks = get_question_blocks(bengali_text)
-        
-        pdf.add_page()
-        pdf.set_font("helvetica", "B", 14)
-        pdf.cell(90, 8, "English Text", border='B', align='L')
-        pdf.set_x(110)
-        if has_font: pdf.set_font("Bengali", size=14)
-        pdf.cell(90, 8, "অনূদিত বাংলা", border='B', align='L')
-        pdf.ln(12)
-        
-        def get_text_height(text, font_family, font_size, width, line_height):
-            pdf.set_font(font_family, size=font_size)
-            lines = 0
-            for paragraph in text.split('\n'):
-                if not paragraph:
-                    lines += 1
-                    continue
-                words = paragraph.split(' ')
-                current_width = 0
-                for word in words:
-                    word_width = pdf.get_string_width(word + ' ')
-                    if current_width + word_width > width:
-                        lines += 1
-                        current_width = word_width
-                    else:
-                        current_width += word_width
-                lines += 1
-            return lines * line_height
-
-        def map_blocks_by_number(blocks):
-            bengali_to_english = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
-            mapping = {}
-            unmatched = []
-            
-            for b in blocks:
-                match = re.search(r'^\s*(?:\*\*|__)?(\d+)[.)।]', b)
-                if match:
-                    num_str = match.group(1).translate(bengali_to_english)
-                    mapping[int(num_str)] = b
-                elif b.strip():
-                    unmatched.append(b)
-            return mapping, unmatched
-
-        eng_map, eng_unmatched = map_blocks_by_number(eng_blocks)
-        ben_map, ben_unmatched = map_blocks_by_number(ben_blocks)
-        
-        all_nums = sorted(list(set(eng_map.keys()) | set(ben_map.keys())))
-        
-        paired_blocks = []
-        
-        # Add unmatched headers first
-        max_unmatched = max(len(eng_unmatched), len(ben_unmatched))
-        for i in range(max_unmatched):
-            e_text = eng_unmatched[i] if i < len(eng_unmatched) else ""
-            b_text = ben_unmatched[i] if i < len(ben_unmatched) else ""
-            paired_blocks.append((e_text, b_text))
-            
-        for num in all_nums:
-            e_text = eng_map.get(num, "")
-            b_text = ben_map.get(num, "")
-            paired_blocks.append((e_text, b_text))
-
-        for eng, ben in paired_blocks:
-            
-            # Clean English text for latin-1 core font BEFORE measuring and printing
-            # This prevents UnicodeEncodeError for smart quotes like '\u2019'
-            eng_clean = eng.encode('latin-1', 'ignore').decode('latin-1')
-            
-            # Estimate block height to avoid splitting columns over a page break
-            eng_h = get_text_height(eng_clean, "helvetica", 10, 90, 7)
-            ben_h = get_text_height(ben, "Bengali", 10, 95, 7) if has_font else 0
-            max_h = max(eng_h, ben_h) + 15  # Added safety margin to prevent bottom edge spillover
-            
-            y_start = pdf.get_y()
-            # If the block won't fit on this page, move to next
-            if y_start + max_h > 275:
-                pdf.add_page()
-                y_start = pdf.get_y()
-            
-            # Temporarily disable auto page break so set_xy doesn't misbehave
-            pdf.set_auto_page_break(auto=False)
-            
-            # Print English (Left)
-            pdf.set_font("helvetica", size=10)
-            pdf.set_xy(10, y_start)
-            pdf.multi_cell(90, 7, text=eng_clean)
-            y_eng = pdf.get_y()
-            
-            # Print Bengali (Right)
-            if has_font:
-                pdf.set_font("Bengali", size=10)
-                pdf.set_xy(105, y_start)
-                pdf.multi_cell(95, 7, text=ben)
-                y_ben = pdf.get_y()
-            else:
-                y_ben = y_start
-            
-            pdf.set_auto_page_break(auto=True, margin=15)
-            # Reset to the bottom of the tallest column before the next block
-            pdf.set_y(max(y_eng, y_ben) + 8)
-
-    else: # Default/Standard layout
-        # PAGE 1: BENGALI (Lead with Bengali as requested)
-        pdf.add_page()
-        if has_font:
-            pdf.set_font("helvetica", "B", 16)
-            pdf.cell(0, 10, "Translated Bengali Text", ln=True, align='C')
-            pdf.ln(10)
-            pdf.set_font("Bengali", size=12)
-            pdf.multi_cell(0, 10, txt=bengali_text)
-        else:
-            pdf.cell(0, 10, "Font Missing", ln=True)
-
-        # PAGE 2: ENGLISH (Move to reference)
-        pdf.add_page()
+        pdf.set_font("Bengali", size=16)
+        pdf.cell(0, 10, "অনূদিত বাংলা টেক্সট (Translated Bengali Text)", ln=True, align='C')
+        pdf.ln(10)
+        pdf.set_font("Bengali", size=12)
+    else:
         pdf.set_font("helvetica", "B", 16)
-        pdf.cell(0, 10, "Original English Reference", ln=True, align='C')
+        pdf.cell(0, 10, "Translated Bengali Text (Font Missing)", ln=True, align='C')
         pdf.ln(10)
         pdf.set_font("helvetica", size=11)
-        pdf.multi_cell(0, 8, txt=english_text.encode('latin-1', 'ignore').decode('latin-1'))
+        
+    pdf.multi_cell(0, 10, txt=bengali_text)
     
     import uuid
     output_name = f"translated_result_{uuid.uuid4().hex[:6]}.pdf"
