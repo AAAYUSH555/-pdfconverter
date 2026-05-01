@@ -11,7 +11,7 @@
     <div class="container">
         <header>
             <h1>PDF <span class="gradient-text">Translator</span></h1>
-            <p class="subtitle">Extract English from Hindi-mixed PDFs and translate to Bengali using Gemini AI</p>
+            <p class="subtitle">Extract English from Hindi-mixed PDFs and translate to Bengali using Groq AI</p>
         </header>
 
         <!-- Initial Upload View -->
@@ -35,7 +35,6 @@
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
                         Start Processing
                     </button>
-                    <button id="install-btn" class="action-btn" style="font-size: 0.8rem; padding: 0.5rem; width: 100%;">Install Requirements</button>
                 </div>
             </div>
         </section>
@@ -47,6 +46,7 @@
                     <div class="pane-header">
                         <h3>English Text</h3>
                         <div style="display: flex; gap: 10px; align-items: center;">
+                            <button class="clear-btn" onclick="copyText('english-text-area')">Copy</button>
                             <button class="clear-btn" onclick="clearAll()">Clear All</button>
                             <span class="badge">Extracted</span>
                         </div>
@@ -57,8 +57,6 @@
                         <div class="engine-selector">
                             <label for="ai-engine" style="font-size: 0.9rem; color: var(--text-dim);">AI Engine:</label>
                             <select id="ai-engine" class="solid-select">
-                                <option value="auto">Auto (Best Choice)</option>
-                                <option value="gemini">Gemini 2.0 Flash</option>
                                 <option value="groq">Groq (Llama 3 70B)</option>
                             </select>
                         </div>
@@ -69,7 +67,10 @@
                 <div class="editor-pane">
                     <div class="pane-header">
                         <h3>Bengali Translation</h3>
-                        <span class="badge highlight">Bengali Unicode</span>
+                        <div style="display: flex; gap: 10px; align-items: center;">
+                            <button class="clear-btn" onclick="copyText('bengali-text-area')">Copy</button>
+                            <span class="badge highlight">Bengali Unicode</span>
+                        </div>
                     </div>
                     <textarea id="bengali-text-area" dir="ltr" spellcheck="false" placeholder="Translation will appear here..."></textarea>
                     <button id="generate-btn" class="action-btn glow-purple">
