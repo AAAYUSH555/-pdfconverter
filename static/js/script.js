@@ -15,7 +15,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const pdfLayout = document.getElementById('pdf-layout');
     const loader = document.getElementById('loader');
     const loaderMsg = document.getElementById('loader-msg');
-    const installBtn = document.getElementById('install-btn');
 
     // Modal Elements
     const pdfModal = document.getElementById('pdf-modal');
@@ -111,21 +110,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
     translateBtn.addEventListener('click', async () => {
         const text = englishTextArea.value.trim();
-        const engine = aiEngine.value;
         
         if (!text) {
             alert('English text is empty.');
             return;
         }
 
-        const engineName = engine === 'auto' ? 'AI' : (engine === 'gemini' ? 'Gemini' : 'Groq');
-        showLoader(`${engineName} is translating to Bengali...`);
+        showLoader('Groq is translating to Bengali...');
 
         try {
             const response = await fetch('/translate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ text, engine })
+                body: JSON.stringify({ text })
             });
 
             if (!response.ok) {
@@ -218,36 +215,6 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshPreview.addEventListener('click', () => handlePdfAction(true));
     finalDownloadBtn.addEventListener('click', () => handlePdfAction(false));
     
-    // Install Requirements Logic
-    if (installBtn) {
-        installBtn.addEventListener('click', async () => {
-            showLoader('Installing required libraries... this may take a minute.');
-            try {
-                const response = await fetch('/install_deps', { method: 'POST' });
-                
-                if (!response.ok) {
-                    const errorText = await response.text();
-                    if (errorText.includes('<html>')) {
-                        throw new Error(`Route not found or server error (${response.status}).`);
-                    }
-                    const errData = JSON.parse(errorText);
-                    throw new Error(errData.error || 'Installation failed');
-                }
-
-                const data = await response.json();
-                if (data.error) {
-                    alert('Installation Problem:\n' + data.log);
-                } else {
-                    alert('Success!\n' + data.message);
-                }
-            } catch (err) {
-                alert('Connection Error: ' + err.message);
-            } finally {
-                hideLoader();
-            }
-        });
-    }
-
     // Auto-refresh preview when layout changes
     pdfLayout.addEventListener('change', () => {
         if (!pdfModal.classList.contains('hidden')) {
