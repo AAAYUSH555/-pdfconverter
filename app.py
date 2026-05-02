@@ -4,6 +4,7 @@ import fitz  # PyMuPDF
 from groq import Groq
 from flask import Flask, request, jsonify, send_file, render_template
 from fpdf import FPDF
+from fpdf.enums import MethodReturnValue, WrapMode, XPos, YPos
 from dotenv import load_dotenv
 import traceback
 
@@ -270,9 +271,8 @@ def translate_text():
     except Exception as e:
         print(f"AI Translation Error: {str(e)}")
         return jsonify({"error": f"AI Translation Error: {str(e)}"}), 500
-def sanitize_for_pdf(text):
-    """Remove or replace Unicode characters that helvetica font can't encode."""
-    # Replace smart quotes and other special Unicode characters
+def normalize_pdf_text(text):
+    """Normalize common punctuation while preserving Bengali/Unicode text."""
     replacements = {
         '\u2019': "'",   # Right single quotation mark
         '\u2018': "'",   # Left single quotation mark
@@ -286,16 +286,14 @@ def sanitize_for_pdf(text):
     }
     for old, new in replacements.items():
         text = text.replace(old, new)
-    
-    # Ensure all text is properly encoded
-    try:
-        # Try to encode as latin-1 (what Helvetica supports)
-        text.encode('latin-1')
-    except UnicodeEncodeError:
-        # If there are problematic characters, try to remove them gracefully
-        text = text.encode('latin-1', errors='replace').decode('latin-1')
-    
     return text
+
+
+def sanitize_for_pdf(text):
+    """Backward-compatible wrapper that no longer destroys Bengali text."""
+    return normalize_pdf_text(text)
+
+
 def get_question_blocks(text):
     """Splits text into chunks starting with a question number (e.g., '1.', '2.', '১।')."""
     # Regex to find numbers (English or Bengali) followed by a dot, bracket, or daari,
@@ -314,15 +312,109 @@ def get_question_blocks(text):
     
     return result
 
+
+def measure_multicell_height(pdf, width, line_height, text, font_family, font_size):
+    """Measure wrapped text height without writing it to the page."""
+    if not text:
+        return line_height
+
+    pdf.set_font(font_family, size=font_size)
+    return pdf.multi_cell(
+        width,
+        line_height,
+        text=text,
+        dry_run=True,
+        output=MethodReturnValue.HEIGHT,
+        wrapmode=WrapMode.CHAR,
+    )
+
+
+def write_wrapped_text(pdf, x, y, width, line_height, text, font_family, font_size):
+    pdf.set_xy(x, y)
+    pdf.set_font(font_family, size=font_size)
+    pdf.multi_cell(
+        width,
+        line_height,
+        text=text,
+        border=0,
+        align='L',
+        new_x=XPos.LEFT,
+        new_y=YPos.NEXT,
+        wrapmode=WrapMode.CHAR,
+    )
+
+
+def render_side_by_side_pdf(pdf, english_text, bengali_text, english_font, bengali_font):
+    margin = 10
+    gutter = 4
+    line_height = 4.8
+    col_width = (pdf.w - (margin * 2) - gutter) / 2
+    page_bottom = pdf.h - 12
+    current_y = pdf.get_y()
+
+    english_blocks = get_question_blocks(english_text) or [english_text]
+    bengali_blocks = get_question_blocks(bengali_text) or [bengali_text]
+    max_blocks = max(len(english_blocks), len(bengali_blocks))
+    english_blocks.extend([''] * (max_blocks - len(english_blocks)))
+    bengali_blocks.extend([''] * (max_blocks - len(bengali_blocks)))
+
+    for eng_block, ben_block in zip(english_blocks, bengali_blocks):
+        eng_block = eng_block.strip()
+        ben_block = ben_block.strip()
+        eng_height = measure_multicell_height(pdf, col_width, line_height, eng_block, english_font, 9)
+        ben_height = measure_multicell_height(pdf, col_width, line_height, ben_block, bengali_font, 9)
+        row_height = max(eng_height, ben_height, line_height) + 3
+
+        if current_y + row_height > page_bottom:
+            pdf.add_page()
+            current_y = margin
+
+        write_wrapped_text(pdf, margin, current_y, col_width, line_height, eng_block, english_font, 9)
+        write_wrapped_text(pdf, margin + col_width + gutter, current_y, col_width, line_height, ben_block, bengali_font, 9)
+
+        current_y += row_height
+
+
+def render_standard_pdf(pdf, english_text, bengali_text, english_font, bengali_font):
+    margin = 10
+    width = pdf.w - (margin * 2)
+    line_height = 5
+
+    pdf.set_font(bengali_font, "B" if bengali_font == "helvetica" else "", 12)
+    pdf.cell(0, 8, "Bengali Translation", ln=True)
+    write_wrapped_text(pdf, margin, pdf.get_y(), width, line_height, bengali_text, bengali_font, 10)
+
+    pdf.add_page()
+    pdf.set_font(english_font, "B" if english_font == "helvetica" else "", 12)
+    pdf.cell(0, 8, "English Reference", ln=True)
+    write_wrapped_text(pdf, margin, pdf.get_y(), width, line_height, english_text, english_font, 10)
+
+
+def find_latin_fallback_font():
+    """Find a local TrueType font for Latin text inside Bengali runs."""
+    candidates = [
+        os.path.join("fonts", "NotoSans-Regular.ttf"),
+        os.path.join("fonts", "DejaVuSans.ttf"),
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\calibri.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ]
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
 @app.route('/generate_pdf', methods=['POST'])
 def generate_pdf():
     data = request.json
     english_text = data.get("english_text", "")
     bengali_text = data.get("bengali_text", "")
+    layout = data.get("layout", "side-by-side")
     
-    # Sanitize texts before processing
-    english_text = sanitize_for_pdf(english_text)
-    bengali_text = sanitize_for_pdf(bengali_text)
+    # Normalize punctuation, but preserve Unicode Bengali characters.
+    english_text = normalize_pdf_text(english_text)
+    bengali_text = normalize_pdf_text(bengali_text)
     
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=10)
@@ -330,68 +422,27 @@ def generate_pdf():
     
     font_path = os.path.join("fonts", "NotoSansBengali-Regular.ttf")
     has_font = os.path.exists(font_path)
+    if not has_font:
+        return jsonify({"error": "Bengali font missing: fonts/NotoSansBengali-Regular.ttf"}), 500
+    
+    pdf.add_font("Bengali", "", font_path)
+    latin_fallback_path = find_latin_fallback_font()
+    if latin_fallback_path:
+        pdf.add_font("LatinFallback", "", latin_fallback_path)
+        pdf.set_fallback_fonts(["LatinFallback"])
+
+    english_font = "helvetica"
+    bengali_font = "Bengali"
     
     # Title
     pdf.set_font("helvetica", "B", 14)
     pdf.cell(0, 8, "English - Bengali Translation", ln=True, align='C')
     pdf.ln(4)
-    
-    # Column setup
-    margin = 10
-    col_width = (pdf.w - (margin * 2) - 2) / 2  # Two equal columns
-    line_height = 4
-    
-    # Split into lines
-    english_lines = english_text.split('\n')
-    bengali_lines = bengali_text.split('\n')
-    
-    # Pad to same length
-    max_lines = max(len(english_lines), len(bengali_lines))
-    english_lines.extend([''] * (max_lines - len(english_lines)))
-    bengali_lines.extend([''] * (max_lines - len(bengali_lines)))
-    
-    # Add Bengali font if available
-    if has_font:
-        pdf.add_font("Bengali", "", font_path)
-    
-    current_y = pdf.get_y()
-    
-    # Render side-by-side
-    for i in range(max_lines):
-        # Check page break
-        if current_y > pdf.h - 15:
-            pdf.add_page()
-            current_y = 10
-        
-        eng_line = english_lines[i].strip() if i < len(english_lines) else ""
-        ben_line = bengali_lines[i].strip() if i < len(bengali_lines) else ""
-        
-        # English column
-        pdf.set_xy(margin, current_y)
-        pdf.set_font("helvetica", size=9)
-        eng_height = pdf.get_string_width(eng_line) / col_width if eng_line else line_height
-        if eng_height < 1:
-            eng_height = line_height
-        else:
-            eng_height = (int(eng_height / line_height) + 1) * line_height
-        pdf.multi_cell(col_width, line_height, txt=eng_line, border=0, align='L')
-        
-        # Bengali column at same Y
-        pdf.set_xy(margin + col_width + 2, current_y)
-        if has_font:
-            pdf.set_font("Bengali", size=10)
-        else:
-            pdf.set_font("helvetica", size=9)
-        ben_height = pdf.get_string_width(ben_line) / col_width if ben_line else line_height
-        if ben_height < 1:
-            ben_height = line_height
-        else:
-            ben_height = (int(ben_height / line_height) + 1) * line_height
-        pdf.multi_cell(col_width, line_height, txt=ben_line, border=0, align='L')
-        
-        # Move Y by max height
-        max_height = max(eng_height, ben_height)
-        current_y += max_height
+
+    if layout == "standard":
+        render_standard_pdf(pdf, english_text, bengali_text, english_font, bengali_font)
+    else:
+        render_side_by_side_pdf(pdf, english_text, bengali_text, english_font, bengali_font)
     
     output_path = os.path.join(app.config['UPLOAD_FOLDER'], "translated_result.pdf")
     pdf.output(output_path)
