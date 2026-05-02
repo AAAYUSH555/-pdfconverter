@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import fitz  # PyMuPDF
 from groq import Groq
 from flask import Flask, request, jsonify, send_file, render_template
@@ -204,7 +205,7 @@ def upload_file():
         doc.close()
         
         full_text = "\n".join(extracted_english_lines)
-        return jsonify({"english_text": full_text})
+        return jsonify({"english_text": full_text, "filename": file.filename})
         
     except Exception as e:
         print(f"PDF Extraction Error: {str(e)}")
@@ -241,6 +242,295 @@ def translate_with_groq(text):
     except Exception as e:
         print(f"Groq API Error: {str(e)}")
         return None
+
+
+DAY_TRANSLATIONS = {
+    "monday": "সোমবার",
+    "tuesday": "মঙ্গলবার",
+    "wednesday": "বুধবার",
+    "thursday": "বৃহস্পতিবার",
+    "friday": "শুক্রবার",
+    "saturday": "শনিবার",
+    "sunday": "রবিবার",
+    "none": "কোনোটিই নয়",
+}
+
+
+COMMON_ENGLISH_RE = re.compile(
+    r'\b(what|which|when|where|if|then|find|day|week|born|birthday|date|will|was|is|on|of|the|january|february|march|april|may|june|july|august|september|october|november|december)\b',
+    re.IGNORECASE,
+)
+
+
+def is_exam_or_brand_line(text):
+    lowered = text.lower()
+    return any(marker in lowered for marker in [
+        "ssc", "cgl", "chsl", "rrb", "alp", "police", "rankers", "gurukul",
+        "vikramjeet", "reasoning", "calendar", "join", "official", "youtube",
+    ])
+
+
+def is_real_english_line(text):
+    return bool(COMMON_ENGLISH_RE.search(text))
+
+
+def is_option_text(text):
+    return "/" in text and any(day in text.lower() for day in DAY_TRANSLATIONS)
+
+
+def translate_option_line(text):
+    def replace_match(match):
+        english_word = match.group(1)
+        return f"{english_word}/{DAY_TRANSLATIONS[english_word.lower()]}"
+
+    text = re.sub(
+        r'\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|None)\b\s*/\s*[^)\s]+(?:\s+[^\s]+)?',
+        replace_match,
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text
+
+
+def get_option_bengali_word(text):
+    match = re.search(r'\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|None)\b\s*/', text, flags=re.IGNORECASE)
+    if not match:
+        return None
+    return DAY_TRANSLATIONS[match.group(1).lower()]
+
+
+def get_option_prefix(text):
+    slash_index = text.find("/")
+    if slash_index < 0:
+        return text
+    return text[:slash_index].rstrip() + "/"
+
+
+def looks_like_legacy_hindi_line(text):
+    if not text or is_exam_or_brand_line(text) or is_real_english_line(text):
+        return False
+    if re.fullmatch(r'\d+[.)]?', text.strip()):
+        return False
+    if is_option_text(text):
+        return False
+    if len(text.strip()) < 8:
+        return False
+    legacy_hits = sum(1 for token in ["dks", "dk", "gks", "gS", "Fkk", "fn", "fnu", "lIrkg", "tUe", "iQ", "vxj", "rks"] if token in text)
+    return legacy_hits >= 1 or looks_like_garbled_legacy(text)
+
+
+def union_rect(rects, padding=1.2):
+    rect = fitz.Rect(rects[0])
+    for item in rects[1:]:
+        rect.include_rect(fitz.Rect(item))
+    rect.x0 -= padding
+    rect.y0 -= padding
+    rect.x1 += padding
+    rect.y1 += padding
+    return rect
+
+
+def translate_lines_to_bengali(lines):
+    if not lines:
+        return []
+    if not groq_client:
+        raise Exception("Groq API not initialized. Check your GROQ_API_KEY in environment variables.")
+
+    prompt = (
+        "Translate each English exam line into natural Bengali. "
+        "Return ONLY a valid JSON array of strings, same length and same order as input. "
+        "Do not include markdown. Keep numbers and dates accurate.\n\n"
+        f"Input JSON array:\n{json.dumps(lines, ensure_ascii=False)}"
+    )
+    chat_completion = groq_client.chat.completions.create(
+        messages=[
+            {"role": "system", "content": "You translate English exam questions into concise Bengali."},
+            {"role": "user", "content": prompt}
+        ],
+        model=GROQ_MODEL,
+    )
+    content = chat_completion.choices[0].message.content.strip()
+    content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content, flags=re.IGNORECASE | re.MULTILINE).strip()
+    translated = json.loads(content)
+    if not isinstance(translated, list) or len(translated) != len(lines):
+        raise Exception("Groq returned an invalid translation list.")
+    return [str(item).strip() for item in translated]
+
+
+def get_overlay_operations(doc):
+    operations = []
+    translation_sources = []
+
+    for page_index, page in enumerate(doc):
+        line_rows = []
+        for block in page.get_text("dict")["blocks"]:
+            for line in block.get("lines", []):
+                text = "".join(span["text"] for span in line["spans"]).strip()
+                if not text:
+                    continue
+                bbox = fitz.Rect(line["bbox"])
+                if bbox.y0 < 205 or bbox.y0 > page.rect.height - 55:
+                    continue
+                if bbox.height > 35:
+                    continue
+                line_rows.append({"text": text, "bbox": bbox, "column": 0 if bbox.x0 < page.rect.width / 2 else 1})
+
+        line_rows.sort(key=lambda row: (row["bbox"].y0, row["bbox"].x0))
+        english_buffers = {0: [], 1: []}
+        pending_legacy = {0: None, 1: None}
+
+        def flush_legacy(column):
+            group = pending_legacy[column]
+            if not group:
+                return
+            source = " ".join(english_buffers[column]).strip()
+            if source:
+                op = {
+                    "page_index": page_index,
+                    "rect": union_rect(group["rects"]),
+                    "source": source,
+                    "translated": None,
+                }
+                operations.append(op)
+                translation_sources.append(source)
+            pending_legacy[column] = None
+            english_buffers[column] = []
+
+        for row in line_rows:
+            text = row["text"]
+            column = row["column"]
+
+            if is_option_text(text):
+                flush_legacy(column)
+                translated_option = get_option_bengali_word(text)
+                if translated_option:
+                    operations.append({
+                        "page_index": page_index,
+                        "rect": union_rect([row["bbox"]], padding=0.8),
+                        "source": None,
+                        "translated": translated_option,
+                        "kind": "option",
+                        "prefix": get_option_prefix(text),
+                    })
+                continue
+
+            if looks_like_legacy_hindi_line(text):
+                group = pending_legacy[column]
+                if group and row["bbox"].y0 - group["last_y"] <= 16:
+                    group["rects"].append(row["bbox"])
+                    group["last_y"] = row["bbox"].y0
+                else:
+                    flush_legacy(column)
+                    pending_legacy[column] = {"rects": [row["bbox"]], "last_y": row["bbox"].y0}
+                continue
+
+            flush_legacy(column)
+
+            if is_real_english_line(text) and not is_exam_or_brand_line(text):
+                english_buffers[column].append(text)
+                if len(english_buffers[column]) > 3:
+                    english_buffers[column] = english_buffers[column][-3:]
+
+        flush_legacy(0)
+        flush_legacy(1)
+
+    return operations, translation_sources
+
+
+def fit_textbox_fontsize(page, rect, text, fontname, fontfile, max_size=8.0, min_size=5.5):
+    size = max_size
+    while size >= min_size:
+        probe = page.insert_textbox(
+            rect,
+            text,
+            fontname=fontname,
+            fontfile=fontfile,
+            fontsize=size,
+            render_mode=3,
+            align=fitz.TEXT_ALIGN_LEFT,
+        )
+        if probe >= 0:
+            return size
+        size -= 0.5
+    return min_size
+
+
+@app.route('/replace_hindi_pdf', methods=['POST'])
+def replace_hindi_pdf():
+    data = request.json or {}
+    filename = os.path.basename(data.get("filename", ""))
+    if not filename:
+        return jsonify({"error": "No source filename provided"}), 400
+
+    source_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+    if not os.path.exists(source_path):
+        return jsonify({"error": f"Source PDF not found: {filename}"}), 404
+
+    font_path = os.path.join("fonts", "NotoSansBengali-Regular.ttf")
+    if not os.path.exists(font_path):
+        return jsonify({"error": "Bengali font missing: fonts/NotoSansBengali-Regular.ttf"}), 500
+
+    try:
+        doc = fitz.open(source_path)
+        operations, translation_sources = get_overlay_operations(doc)
+        translated_lines = translate_lines_to_bengali(translation_sources)
+        translated_iter = iter(translated_lines)
+
+        for op in operations:
+            if op["translated"] is None:
+                op["translated"] = next(translated_iter)
+
+            page = doc[op["page_index"]]
+            rect = fitz.Rect(op["rect"])
+            page.draw_rect(rect, color=(1, 1, 1), fill=(1, 1, 1), overlay=True)
+            if op.get("kind") == "option":
+                option_size = 7.5
+                prefix = op.get("prefix", "")
+                prefix_rect = fitz.Rect(rect)
+                page.insert_textbox(
+                    prefix_rect,
+                    prefix,
+                    fontname="helv",
+                    fontsize=option_size,
+                    color=(0, 0, 0),
+                    align=fitz.TEXT_ALIGN_LEFT,
+                    overlay=True,
+                )
+                prefix_width = fitz.get_text_length(prefix, fontname="helv", fontsize=option_size)
+                bengali_rect = fitz.Rect(rect)
+                bengali_rect.x0 = min(bengali_rect.x1 - 6, bengali_rect.x0 + prefix_width + 1)
+                page.insert_textbox(
+                    bengali_rect,
+                    op["translated"],
+                    fontname="BengaliOverlay",
+                    fontfile=font_path,
+                    fontsize=option_size,
+                    color=(0, 0, 0),
+                    align=fitz.TEXT_ALIGN_LEFT,
+                    overlay=True,
+                )
+                continue
+
+            fontsize = fit_textbox_fontsize(page, rect, op["translated"], "BengaliOverlay", font_path)
+            page.insert_textbox(
+                rect,
+                op["translated"],
+                fontname="BengaliOverlay",
+                fontfile=font_path,
+                fontsize=fontsize,
+                color=(0, 0, 0),
+                align=fitz.TEXT_ALIGN_LEFT,
+                overlay=True,
+            )
+
+        output_path = os.path.join(app.config['UPLOAD_FOLDER'], "hindi_replaced_bengali.pdf")
+        doc.save(output_path, garbage=4, deflate=True)
+        doc.close()
+        return send_file(output_path, as_attachment=True)
+    except Exception as e:
+        print(f"Hindi Replacement Error: {str(e)}")
+        return jsonify({"error": f"Hindi Replacement Error: {str(e)}"}), 500
 
 @app.route('/translate', methods=['POST'])
 def translate_text():
