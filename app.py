@@ -5,6 +5,7 @@ from groq import Groq
 from flask import Flask, request, jsonify, send_file, render_template
 from fpdf import FPDF
 from dotenv import load_dotenv
+import traceback
 
 load_dotenv()
 
@@ -14,7 +15,6 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
 # ==========================================
 # Groq API Configuration
-# THE API KEY IS NOW LOADED FROM THE .env FILE
 # ==========================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = "llama-3.3-70b-versatile"
@@ -23,6 +23,7 @@ if GROQ_API_KEY and GROQ_API_KEY != "YOUR_GROQ_KEY_HERE":
     groq_client = Groq(api_key=GROQ_API_KEY)
 else:
     groq_client = None
+# ==========================================
 
 # Keywords in font names that indicate Legacy or Unicode Hindi fonts
 HINDI_FONT_KEYWORDS = [
@@ -62,9 +63,55 @@ def looks_like_garbled_legacy(text):
     # This is a bit risky, so we'll stick to markers for now.
     return False
 
+def clean_extracted_line(line):
+    if not line.strip():
+        return ""
+    
+    # 1. Start/End of line slashes (minimal)
+    line = re.sub(r'^\s*/\s*', '', line)
+    line = re.sub(r'\s*/\s*$', '', line)
+    # 2. Around brackets/options labels - be careful not to remove content
+    line = re.sub(r'[\s/]*([\(\[][a-zA-Z0-9][\)\]])[\s/]*', r' \1 ', line).strip()
+    # 3. Around question numbers
+    line = re.sub(r'[\s/]*(\d+[\.\)])[\s/]*', r'\1 ', line).strip()
+    # 4. Between content (loose slashes) - only remove isolated slashes
+    line = re.sub(r'\s+/\s+', ' ', line)
+    # 5. Collapse multiple spaces
+    line = re.sub(r'\s+', ' ', line).strip()
+    
+    # Don't aggressively filter - only remove if it's obviously noise
+    # A line with at least one alphanumeric character should be kept
+    alnum_count = sum(1 for c in line if c.isalnum())
+    if alnum_count == 0:
+        return ""
+            
+    return line
+
+
+@app.errorhandler(Exception)
+def handle_exception(e):
+    # Pass through HTTP errors
+    if hasattr(e, 'code') and e.code < 500:
+        return jsonify({"error": str(e)}), e.code
+    
+    # Capture the full traceback
+    tb = traceback.format_exc()
+    print(f"CRITICAL ERROR:\n{tb}")
+    
+    return jsonify({
+        "error": "Internal Server Error",
+        "details": str(e),
+        "traceback": tb
+    }), 500
+
+
 @app.route('/')
 def index():
     return render_template('index.html')
+
+@app.route('/health')
+def health():
+    return jsonify({"status": "healthy"}), 200
 
 @app.route('/upload', methods=['POST'])
 def upload_file():
@@ -74,58 +121,84 @@ def upload_file():
     if file.filename == '':
         return jsonify({"error": "No selected file"}), 400
     
-    filepath = os.path.join(app.config['UPLOAD_FOLDER'], file.filename)
-    file.save(filepath)
-    
     try:
+        filepath = os.path.join(app.config['UPLOAD_FOLDER'], file.filename)
+        file.save(filepath)
+        
         doc = fitz.open(filepath)
         extracted_english_lines = []
         
         for page in doc:
-            # get_text("dict") provides font information
+            # Grouping by lines manually for better control
             blocks = page.get_text("dict")["blocks"]
+            spans_on_page = []
             for b in blocks:
                 if "lines" in b:
                     for line in b["lines"]:
-                        line_text = ""
                         for span in line["spans"]:
-                            font_name = span["font"]
-                            text = span["text"]
-                            
-                            # CHECK 1: Is it a Hindi font or contains Hindi characters?
-                            is_hindi_font = is_hindi_font_name(font_name)
-                            has_hindi_unicode = bool(HINDI_UNICODE_REGEX.search(text))
-                            is_garbled = looks_like_garbled_legacy(text)
-                            
-                            # NEW: Check if the span contains an option label (e.g. "(a)", "1.")
-                            # We use search instead of match to find it anywhere in the span
-                            contains_option = bool(re.search(r'[\(\[]?[a-dA-D0-9][\.\)\]]', text))
-                            
-                            # NEW: If it's a known English word/month, ignore the font flag
-                            common_eng = any(w in text.lower() for w in ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec", "thursday", "monday", "tuesday", "wednesday", "friday", "saturday", "sunday"])
+                            spans_on_page.append(span)
+            
+            # Sort spans by vertical position (Y), then horizontal (X)
+            spans_on_page.sort(key=lambda x: (round(x["bbox"][1]), x["bbox"][0]))
+            
+            # Split into columns (assuming standard A4 / center split around 297)
+            left_spans = [s for s in spans_on_page if s["bbox"][0] < 297]
+            right_spans = [s for s in spans_on_page if s["bbox"][0] >= 297]
+            
+            # Sort each column individually (Reading order: Top to Bottom)
+            left_spans.sort(key=lambda x: (round(x["bbox"][1]), x["bbox"][0]))
+            right_spans.sort(key=lambda x: (round(x["bbox"][1]), x["bbox"][0]))
+            
+            # Sequence the extraction: Left column first, then Right column
+            for spans_subset in [left_spans, right_spans]:
+                current_line_y = -1
+                current_line_text = ""
+                for span in spans_subset:
+                    if abs(span["bbox"][1] - current_line_y) > 2: # New line detected
+                        if current_line_text.strip():
+                            cleaned = clean_extracted_line(current_line_text)
+                            if cleaned and (not extracted_english_lines or cleaned != extracted_english_lines[-1]):
+                                extracted_english_lines.append(cleaned)
+                        current_line_y = span["bbox"][1]
+                        current_line_text = ""
+                    
+                    # Clean text of common noise
+                    text = span["text"].strip()
+                    if not text or text == "/":
+                        continue
+                    
+                    # Check for option labels and common English words
+                    contains_option = bool(re.search(r'[\(\[]?[a-dA-D0-9][\.\)\]।]', text))
+                    # Also check if this is a standalone option letter (a, b, c, d) or digit that follows an opening paren
+                    is_option_letter = bool(re.match(r'^[a-dA-D0-9]$', text)) and (
+                        current_line_text.endswith('(') or current_line_text.endswith('[')
+                    )
+                    # Extended list of common English words including days, months, and exam terms
+                    common_eng = any(w in text.lower() for w in ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec", 
+                                                                  "thursday", "monday", "tuesday", "wednesday", "friday", "saturday", "sunday",
+                                                                  "day", "date", "year", "question", "answer", "option", "the", "and", "but",
+                                                                  "reasoning", "ssc", "cgl", "chsl", "rrb", "alp", "police", "bank", "clerk"])
 
-                            if contains_option or common_eng:
-                                # Keep it!
-                                line_text += " " + text
-                            elif not is_hindi_font and not has_hindi_unicode and not is_garbled:
-                                # Regular English logic
-                                line_text += " " + text
-                        
-                        clean_line = line_text.strip()
-                        # NEW: Clean up trailing slashes and common artifacts
-                        if clean_line.endswith('/'):
-                            clean_line = clean_line[:-1].strip()
-                        
-                        if clean_line:
-                            # Much more lenient alphanumeric check
-                            # Only filter if it's purely noise (e.g. "!!! @@@")
-                            alnum_count = sum(1 for c in clean_line if c.isalnum())
-                            if len(clean_line) > 2 and alnum_count / len(clean_line) < 0.2:
-                                # Exception: if it contains an option label, preserve it anyway
-                                if not bool(re.search(r'[\(\[]?[a-dA-D0-9][\.\)\]]', clean_line)):
-                                    continue
-                            
-                            extracted_english_lines.append(clean_line)
+                    # Filter Hindi/Legacy fonts as before, BUT always keep options or common English
+                    if contains_option or is_option_letter or common_eng:
+                         if current_line_text.endswith('(') or text.startswith(')') or text.startswith('.'):
+                             current_line_text += text
+                         else:
+                             current_line_text += " " + text
+                    elif not is_hindi_font_name(span["font"]) and not bool(HINDI_UNICODE_REGEX.search(span["text"])):
+                        # Don't filter garbled_legacy check - keep all non-Hindi content
+                        if current_line_text.endswith('(') or text.startswith(')') or text.startswith('.'):
+                            current_line_text += text
+                        else:
+                            current_line_text += " " + text
+
+                if current_line_text.strip():
+                    cleaned = clean_extracted_line(current_line_text)
+                    # Less strict deduplication - allow consecutive identical lines if they contain options
+                    if cleaned:
+                        is_option = bool(re.search(r'[\(\[]?[a-dA-D][\.\)\]]', cleaned))
+                        if is_option or not extracted_english_lines or cleaned != extracted_english_lines[-1]:
+                            extracted_english_lines.append(cleaned)
         
         doc.close()
         
@@ -133,13 +206,14 @@ def upload_file():
         return jsonify({"english_text": full_text})
         
     except Exception as e:
+        print(f"PDF Extraction Error: {str(e)}")
         return jsonify({"error": f"PDF Extraction Error: {str(e)}"}), 500
 
 def translate_with_groq(text):
-    """Translate text using Groq API."""
+    """Fallback translation using Groq (Llama 3)."""
     if not groq_client:
         return None
-    
+        
     prompt = (
         "Translate this English exam/document into professional Bengali. "
         "IMPORTANT RULES:\n"
@@ -157,7 +231,7 @@ def translate_with_groq(text):
     try:
         chat_completion = groq_client.chat.completions.create(
             messages=[
-                {"role": "system", "content": "You are a professional translator specializing in English to Bengali. Maintain exact structure."},
+                {"role": "system", "content": "You are a professional translator specializing in English to Bengali."},
                 {"role": "user", "content": prompt}
             ],
             model=GROQ_MODEL,
@@ -174,10 +248,11 @@ def translate_text():
         
     data = request.json
     text = data.get("text")
+    
     if not text:
         return jsonify({"error": "No text provided"}), 400
     
-    # Split text into chunks of ~5000 characters to allow AI enough space for complete translation
+    # Split text into chunks of ~5,000 characters to ensure the AI has enough space to complete the translation without truncation
     chunk_size = 5000
     chunks = [text[i:i+chunk_size] for i in range(0, len(text), chunk_size)]
     
@@ -185,6 +260,7 @@ def translate_text():
     try:
         for chunk in chunks:
             translated_text = translate_with_groq(chunk)
+            
             if translated_text:
                 translated_chunks.append(translated_text)
             else:
@@ -194,6 +270,49 @@ def translate_text():
     except Exception as e:
         print(f"AI Translation Error: {str(e)}")
         return jsonify({"error": f"AI Translation Error: {str(e)}"}), 500
+def sanitize_for_pdf(text):
+    """Remove or replace Unicode characters that helvetica font can't encode."""
+    # Replace smart quotes and other special Unicode characters
+    replacements = {
+        '\u2019': "'",   # Right single quotation mark
+        '\u2018': "'",   # Left single quotation mark
+        '\u201D': '"',   # Right double quotation mark
+        '\u201C': '"',   # Left double quotation mark
+        '\u2013': '-',   # En dash
+        '\u2014': '-',   # Em dash
+        '\u2010': '-',   # Hyphen
+        '\u00A0': ' ',   # Non-breaking space
+        '\u2026': '...',  # Ellipsis
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    
+    # Ensure all text is properly encoded
+    try:
+        # Try to encode as latin-1 (what Helvetica supports)
+        text.encode('latin-1')
+    except UnicodeEncodeError:
+        # If there are problematic characters, try to remove them gracefully
+        text = text.encode('latin-1', errors='replace').decode('latin-1')
+    
+    return text
+def get_question_blocks(text):
+    """Splits text into chunks starting with a question number (e.g., '1.', '2.', '১।')."""
+    # Regex to find numbers (English or Bengali) followed by a dot, bracket, or daari,
+    # at the start of a line (ignoring leading whitespace/markdown)
+    blocks = re.split(r'(?m)^\s*(?:\*\*|__)?(\d+[.)।].*)', text)
+    
+    result = []
+    # Re-assemble blocks
+    if blocks and blocks[0].strip():
+        result.append(blocks[0].strip())
+        
+    for i in range(1, len(blocks), 2):
+        q_head = blocks[i]
+        q_body = blocks[i+1] if i+1 < len(blocks) else ""
+        result.append((q_head + q_body).strip())
+    
+    return result
 
 @app.route('/generate_pdf', methods=['POST'])
 def generate_pdf():
