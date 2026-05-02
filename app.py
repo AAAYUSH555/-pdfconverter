@@ -320,6 +320,10 @@ def generate_pdf():
     english_text = data.get("english_text", "")
     bengali_text = data.get("bengali_text", "")
     
+    # Sanitize texts before processing
+    english_text = sanitize_for_pdf(english_text)
+    bengali_text = sanitize_for_pdf(bengali_text)
+    
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=10)
     pdf.add_page()
@@ -365,7 +369,7 @@ def generate_pdf():
         # English column
         pdf.set_xy(margin, current_y)
         pdf.set_font("helvetica", size=9)
-        eng_height = pdf.get_string_width(eng_line) / col_width
+        eng_height = pdf.get_string_width(eng_line) / col_width if eng_line else line_height
         if eng_height < 1:
             eng_height = line_height
         else:
@@ -378,7 +382,7 @@ def generate_pdf():
             pdf.set_font("Bengali", size=10)
         else:
             pdf.set_font("helvetica", size=9)
-        ben_height = pdf.get_string_width(ben_line) / col_width
+        ben_height = pdf.get_string_width(ben_line) / col_width if ben_line else line_height
         if ben_height < 1:
             ben_height = line_height
         else:
