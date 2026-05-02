@@ -202,34 +202,73 @@ def generate_pdf():
     bengali_text = data.get("bengali_text", "")
     
     pdf = FPDF()
-    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.set_auto_page_break(auto=True, margin=10)
+    pdf.add_page()
     
     font_path = os.path.join("fonts", "NotoSansBengali-Regular.ttf")
     has_font = os.path.exists(font_path)
-
-    # PAGE 1: ENGLISH
-    pdf.add_page()
-    pdf.set_font("helvetica", "B", 16)
-    pdf.cell(0, 10, "Extracted English Text", ln=True, align='C')
-    pdf.ln(10)
-    pdf.set_font("helvetica", size=11)
-    pdf.multi_cell(0, 10, txt=english_text)
-
-    # PAGE 2: BENGALI
-    pdf.add_page()
+    
+    # Title
+    pdf.set_font("helvetica", "B", 14)
+    pdf.cell(0, 8, "English - Bengali Translation", ln=True, align='C')
+    pdf.ln(4)
+    
+    # Column setup
+    margin = 10
+    col_width = (pdf.w - (margin * 2) - 2) / 2  # Two equal columns
+    line_height = 4
+    
+    # Split into lines
+    english_lines = english_text.split('\n')
+    bengali_lines = bengali_text.split('\n')
+    
+    # Pad to same length
+    max_lines = max(len(english_lines), len(bengali_lines))
+    english_lines.extend([''] * (max_lines - len(english_lines)))
+    bengali_lines.extend([''] * (max_lines - len(bengali_lines)))
+    
+    # Add Bengali font if available
     if has_font:
         pdf.add_font("Bengali", "", font_path)
-        pdf.set_font("Bengali", size=16)
-        pdf.cell(0, 10, "অনূদিত বাংলা টেক্সট (Translated Bengali Text)", ln=True, align='C')
-        pdf.ln(10)
-        pdf.set_font("Bengali", size=12)
-    else:
-        pdf.set_font("helvetica", "B", 16)
-        pdf.cell(0, 10, "Translated Bengali Text (Font Missing)", ln=True, align='C')
-        pdf.ln(10)
-        pdf.set_font("helvetica", size=11)
+    
+    current_y = pdf.get_y()
+    
+    # Render side-by-side
+    for i in range(max_lines):
+        # Check page break
+        if current_y > pdf.h - 15:
+            pdf.add_page()
+            current_y = 10
         
-    pdf.multi_cell(0, 10, txt=bengali_text)
+        eng_line = english_lines[i].strip() if i < len(english_lines) else ""
+        ben_line = bengali_lines[i].strip() if i < len(bengali_lines) else ""
+        
+        # English column
+        pdf.set_xy(margin, current_y)
+        pdf.set_font("helvetica", size=9)
+        eng_height = pdf.get_string_width(eng_line) / col_width
+        if eng_height < 1:
+            eng_height = line_height
+        else:
+            eng_height = (int(eng_height / line_height) + 1) * line_height
+        pdf.multi_cell(col_width, line_height, txt=eng_line, border=0, align='L')
+        
+        # Bengali column at same Y
+        pdf.set_xy(margin + col_width + 2, current_y)
+        if has_font:
+            pdf.set_font("Bengali", size=10)
+        else:
+            pdf.set_font("helvetica", size=9)
+        ben_height = pdf.get_string_width(ben_line) / col_width
+        if ben_height < 1:
+            ben_height = line_height
+        else:
+            ben_height = (int(ben_height / line_height) + 1) * line_height
+        pdf.multi_cell(col_width, line_height, txt=ben_line, border=0, align='L')
+        
+        # Move Y by max height
+        max_height = max(eng_height, ben_height)
+        current_y += max_height
     
     output_path = os.path.join(app.config['UPLOAD_FOLDER'], "translated_result.pdf")
     pdf.output(output_path)
