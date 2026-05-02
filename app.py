@@ -90,6 +90,13 @@ def clean_extracted_line(line):
     return line
 
 
+def normalize_question_boundaries(text):
+    """Fix PDF extraction artifacts like 'th6. What...' glued to the previous line."""
+    text = re.sub(r'\b(?:st|nd|rd|th)([0-9]+[.)])\s+', r'\n\1 ', text, flags=re.IGNORECASE)
+    text = re.sub(r'(?<!^)(?<!\n)(?<!\d)([0-9]{1,3}[.)]\s+(?:What|If|The|Find|Arrange|Which|When)\b)', r'\n\1', text)
+    return text
+
+
 @app.errorhandler(Exception)
 def handle_exception(e):
     # Pass through HTTP errors
@@ -204,7 +211,7 @@ def upload_file():
         
         doc.close()
         
-        full_text = "\n".join(extracted_english_lines)
+        full_text = normalize_question_boundaries("\n".join(extracted_english_lines))
         return jsonify({"english_text": full_text, "filename": file.filename})
         
     except Exception as e:
@@ -242,6 +249,11 @@ def translate_with_groq(text):
     except Exception as e:
         print(f"Groq API Error: {str(e)}")
         return None
+
+
+QUESTION_START_RE = re.compile(r'(?m)^\s*(?:\*\*|__)?([0-9০-৯]+[.)।].*)')
+OPTION_LABEL_RE = re.compile(r'(?i)(?:^|\s)(\(?[a-d]\)|\[[a-d]\]|[a-d][.)])')
+BENGALI_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
 
 DAY_TRANSLATIONS = {
@@ -356,6 +368,128 @@ def translate_lines_to_bengali(lines):
     if not isinstance(translated, list) or len(translated) != len(lines):
         raise Exception("Groq returned an invalid translation list.")
     return [str(item).strip() for item in translated]
+
+
+def extract_json_array(text):
+    text = text.strip()
+    text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text, flags=re.IGNORECASE | re.MULTILINE).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("[")
+        end = text.rfind("]")
+        if start >= 0 and end > start:
+            return json.loads(text[start:end + 1])
+        raise
+
+
+def option_labels_in_text(text):
+    labels = []
+    for match in OPTION_LABEL_RE.finditer(text):
+        label = re.sub(r'[^a-dA-D]', '', match.group(1)).lower()
+        if label:
+            labels.append(label)
+    return labels
+
+
+def translation_kept_options(source, translated):
+    source_labels = option_labels_in_text(source)
+    translated_labels = option_labels_in_text(translated)
+    return all(label in translated_labels for label in source_labels)
+
+
+def translate_question_batch(blocks):
+    prompt = (
+        "Translate these English exam question blocks into professional Bengali.\n"
+        "Return ONLY a valid JSON array of strings, same length and same order as input.\n"
+        "Critical rules:\n"
+        "1. Do not omit anything.\n"
+        "2. Preserve every question number exactly, like 1., 2., 14.\n"
+        "3. Preserve every option label exactly, like (a), (b), (c), (d).\n"
+        "4. If a block has options, the translated block must contain all options from the source block.\n"
+        "5. Preserve line breaks inside each string as much as possible.\n"
+        "6. Output no markdown and no explanation.\n\n"
+        f"Input JSON array:\n{json.dumps(blocks, ensure_ascii=False)}"
+    )
+    chat_completion = groq_client.chat.completions.create(
+        messages=[
+            {"role": "system", "content": "You are a precise English-to-Bengali exam translator. Completeness is more important than style."},
+            {"role": "user", "content": prompt}
+        ],
+        model=GROQ_MODEL,
+    )
+    translated = extract_json_array(chat_completion.choices[0].message.content)
+    if not isinstance(translated, list) or len(translated) != len(blocks):
+        raise Exception("Groq returned an invalid translation batch.")
+    return [str(item).strip() for item in translated]
+
+
+def translate_question_block_strict(block):
+    translated = translate_question_batch([block])[0]
+    if translation_kept_options(block, translated):
+        return translated
+
+    repair_prompt = (
+        "Your previous translation missed one or more options. Translate this ONE exam block again.\n"
+        "Return ONLY the translated text, not JSON.\n"
+        "Keep the question number and every option label exactly. Include all source options.\n\n"
+        f"Source block:\n{block}"
+    )
+    chat_completion = groq_client.chat.completions.create(
+        messages=[
+            {"role": "system", "content": "You are a precise English-to-Bengali exam translator. Never omit MCQ options."},
+            {"role": "user", "content": repair_prompt}
+        ],
+        model=GROQ_MODEL,
+    )
+    repaired = chat_completion.choices[0].message.content.strip()
+    repaired = re.sub(r'^```(?:text)?\s*|\s*```$', '', repaired, flags=re.IGNORECASE | re.MULTILINE).strip()
+    return repaired
+
+
+def translate_document_by_questions(text):
+    if not groq_client:
+        raise Exception("Groq API not initialized. Check your GROQ_API_KEY in environment variables.")
+
+    blocks = get_question_blocks(text)
+    if not blocks:
+        translated = translate_with_groq(text)
+        if translated:
+            return translated
+        raise Exception("Groq translation failed.")
+
+    translated_blocks = []
+    batch = []
+    batch_chars = 0
+    max_batch_chars = 3000
+    max_batch_blocks = 4
+
+    def flush_batch():
+        nonlocal batch, batch_chars
+        if not batch:
+            return
+        try:
+            translated = translate_question_batch(batch)
+        except Exception:
+            translated = [translate_question_block_strict(block) for block in batch]
+
+        for source_block, translated_block in zip(batch, translated):
+            if not translation_kept_options(source_block, translated_block):
+                translated_block = translate_question_block_strict(source_block)
+            translated_blocks.append(translated_block)
+
+        batch = []
+        batch_chars = 0
+
+    for block in blocks:
+        block_len = len(block)
+        if batch and (batch_chars + block_len > max_batch_chars or len(batch) >= max_batch_blocks):
+            flush_batch()
+        batch.append(block)
+        batch_chars += block_len
+
+    flush_batch()
+    return "\n\n".join(translated_blocks)
 
 
 def get_overlay_operations(doc):
@@ -543,21 +677,9 @@ def translate_text():
     if not text:
         return jsonify({"error": "No text provided"}), 400
     
-    # Split text into chunks of ~5,000 characters to ensure the AI has enough space to complete the translation without truncation
-    chunk_size = 5000
-    chunks = [text[i:i+chunk_size] for i in range(0, len(text), chunk_size)]
-    
-    translated_chunks = []
     try:
-        for chunk in chunks:
-            translated_text = translate_with_groq(chunk)
-            
-            if translated_text:
-                translated_chunks.append(translated_text)
-            else:
-                raise Exception("Groq translation failed for this chunk.")
-            
-        return jsonify({"bengali_text": "\n\n".join(translated_chunks)})
+        translated_text = translate_document_by_questions(text)
+        return jsonify({"bengali_text": translated_text})
     except Exception as e:
         print(f"AI Translation Error: {str(e)}")
         return jsonify({"error": f"AI Translation Error: {str(e)}"}), 500
@@ -586,9 +708,10 @@ def sanitize_for_pdf(text):
 
 def get_question_blocks(text):
     """Splits text into chunks starting with a question number (e.g., '1.', '2.', '১।')."""
+    text = normalize_question_boundaries(text)
     # Regex to find numbers (English or Bengali) followed by a dot, bracket, or daari,
     # at the start of a line (ignoring leading whitespace/markdown)
-    blocks = re.split(r'(?m)^\s*(?:\*\*|__)?(\d+[.)।].*)', text)
+    blocks = QUESTION_START_RE.split(text)
     
     result = []
     # Re-assemble blocks
@@ -601,6 +724,45 @@ def get_question_blocks(text):
         result.append((q_head + q_body).strip())
     
     return result
+
+
+def starts_with_question_number(text):
+    return bool(re.match(r'^\s*(?:\*\*|__)?[0-9০-৯]+[.)।]', text or ""))
+
+
+def get_numbered_question_blocks(text):
+    return [block for block in get_question_blocks(text) if starts_with_question_number(block)]
+
+
+def get_question_id(block):
+    match = re.match(r'^\s*(?:\*\*|__)?([0-9০-৯]+)[.)।]', block or "")
+    if not match:
+        return None
+    return match.group(1).translate(BENGALI_DIGITS)
+
+
+def pair_question_blocks(english_blocks, bengali_blocks):
+    bengali_by_id = {}
+    used_bengali_indexes = set()
+    for index, block in enumerate(bengali_blocks):
+        qid = get_question_id(block)
+        if qid and qid not in bengali_by_id:
+            bengali_by_id[qid] = (index, block)
+
+    pairs = []
+    for english_block in english_blocks:
+        qid = get_question_id(english_block)
+        bengali_match = ""
+        if qid in bengali_by_id:
+            bengali_index, bengali_match = bengali_by_id[qid]
+            used_bengali_indexes.add(bengali_index)
+        pairs.append((english_block, bengali_match))
+
+    for index, bengali_block in enumerate(bengali_blocks):
+        if index not in used_bengali_indexes and get_question_id(bengali_block) is None:
+            pairs.append(("", bengali_block))
+
+    return pairs
 
 
 def measure_multicell_height(pdf, width, line_height, text, font_family, font_size):
@@ -642,13 +804,18 @@ def render_side_by_side_pdf(pdf, english_text, bengali_text, english_font, benga
     page_bottom = pdf.h - 12
     current_y = pdf.get_y()
 
-    english_blocks = get_question_blocks(english_text) or [english_text]
-    bengali_blocks = get_question_blocks(bengali_text) or [bengali_text]
-    max_blocks = max(len(english_blocks), len(bengali_blocks))
-    english_blocks.extend([''] * (max_blocks - len(english_blocks)))
-    bengali_blocks.extend([''] * (max_blocks - len(bengali_blocks)))
+    english_blocks = get_numbered_question_blocks(english_text) or get_question_blocks(english_text) or [english_text]
+    bengali_blocks = get_numbered_question_blocks(bengali_text) or get_question_blocks(bengali_text) or [bengali_text]
+    pairs = pair_question_blocks(english_blocks, bengali_blocks)
 
-    for eng_block, ben_block in zip(english_blocks, bengali_blocks):
+    pdf.set_font(english_font, "B", 9)
+    pdf.set_xy(margin, current_y)
+    pdf.cell(col_width, 5, "English", border=0)
+    pdf.set_xy(margin + col_width + gutter, current_y)
+    pdf.cell(col_width, 5, "Bengali", border=0)
+    current_y += 7
+
+    for eng_block, ben_block in pairs:
         eng_block = eng_block.strip()
         ben_block = ben_block.strip()
         eng_height = measure_multicell_height(pdf, col_width, line_height, eng_block, english_font, 9)
