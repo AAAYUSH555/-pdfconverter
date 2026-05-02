@@ -170,10 +170,14 @@ def upload_file():
                     
                     # PORTED FROM BACKUP: Check for option labels and common English words
                     contains_option = bool(re.search(r'[\(\[]?[a-dA-D0-9][\.\)\]]', text))
+                    # Also check if this is a standalone option letter (a, b, c, d) or digit that follows an opening paren
+                    is_option_letter = bool(re.match(r'^[a-dA-D0-9]$', text)) and (
+                        current_line_text.endswith('(') or current_line_text.endswith('[')
+                    )
                     common_eng = any(w in text.lower() for w in ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec", "thursday", "monday", "tuesday", "wednesday", "friday", "saturday", "sunday"])
 
                     # Filter Hindi/Legacy fonts as before, BUT always keep options or common English
-                    if contains_option or common_eng:
+                    if contains_option or is_option_letter or common_eng:
                          if current_line_text.endswith('(') or text.startswith(')') or text.startswith('.'):
                              current_line_text += text
                          else:
