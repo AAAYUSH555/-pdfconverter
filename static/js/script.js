@@ -11,6 +11,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const bengaliTextArea = document.getElementById('bengali-text-area');
     const translateBtn = document.getElementById('translate-btn');
     const generateBtn = document.getElementById('generate-btn');
+    const replaceHindiBtn = document.getElementById('replace-hindi-btn');
     const aiEngine = document.getElementById('ai-engine');
     const pdfLayout = document.getElementById('pdf-layout');
     const loader = document.getElementById('loader');
@@ -24,6 +25,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const refreshPreview = document.getElementById('refresh-preview');
 
     let selectedFile = null;
+    let uploadedFilename = null;
     let previewUrl = null;
 
     // --- Upload Logic ---
@@ -97,6 +99,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             englishTextArea.value = data.english_text;
+            uploadedFilename = data.filename || selectedFile.name;
             uploadSection.classList.add('hidden');
             editorView.classList.remove('hidden');
         } catch (err) {
@@ -214,6 +217,42 @@ document.addEventListener('DOMContentLoaded', () => {
     generateBtn.addEventListener('click', () => handlePdfAction(true));
     refreshPreview.addEventListener('click', () => handlePdfAction(true));
     finalDownloadBtn.addEventListener('click', () => handlePdfAction(false));
+
+    replaceHindiBtn.addEventListener('click', async () => {
+        if (!uploadedFilename) {
+            alert('Please upload and process a PDF first.');
+            return;
+        }
+
+        showLoader('Replacing Hindi with Bengali in the original PDF...');
+
+        try {
+            const response = await fetch('/replace_hindi_pdf', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename: uploadedFilename })
+            });
+
+            if (!response.ok) {
+                const errData = await response.json();
+                throw new Error(errData.error || 'Hindi replacement failed');
+            }
+
+            const blob = await response.blob();
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'Hindi_Replaced_With_Bengali.pdf';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            window.URL.revokeObjectURL(url);
+        } catch (err) {
+            alert('Error: ' + err.message);
+        } finally {
+            hideLoader();
+        }
+    });
     
     // Auto-refresh preview when layout changes
     pdfLayout.addEventListener('change', () => {
@@ -246,6 +285,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         // Reset File State
         selectedFile = null;
+        uploadedFilename = null;
         fileInput.value = '';
         filenameDisplay.textContent = 'document_name.pdf';
         
