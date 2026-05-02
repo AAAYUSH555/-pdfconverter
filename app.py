@@ -20,9 +20,10 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 # ==========================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = "llama-3.3-70b-versatile"
+GROQ_TIMEOUT_SECONDS = 120
 
 if GROQ_API_KEY and GROQ_API_KEY != "YOUR_GROQ_KEY_HERE":
-    groq_client = Groq(api_key=GROQ_API_KEY)
+    groq_client = Groq(api_key=GROQ_API_KEY, timeout=GROQ_TIMEOUT_SECONDS)
 else:
     groq_client = None
 # ==========================================
@@ -417,6 +418,7 @@ def translate_question_batch(blocks):
             {"role": "user", "content": prompt}
         ],
         model=GROQ_MODEL,
+        temperature=0,
     )
     translated = extract_json_array(chat_completion.choices[0].message.content)
     if not isinstance(translated, list) or len(translated) != len(blocks):
@@ -441,6 +443,7 @@ def translate_question_block_strict(block):
             {"role": "user", "content": repair_prompt}
         ],
         model=GROQ_MODEL,
+        temperature=0,
     )
     repaired = chat_completion.choices[0].message.content.strip()
     repaired = re.sub(r'^```(?:text)?\s*|\s*```$', '', repaired, flags=re.IGNORECASE | re.MULTILINE).strip()
@@ -461,8 +464,8 @@ def translate_document_by_questions(text):
     translated_blocks = []
     batch = []
     batch_chars = 0
-    max_batch_chars = 3000
-    max_batch_blocks = 4
+    max_batch_chars = 30000
+    max_batch_blocks = 120
 
     def flush_batch():
         nonlocal batch, batch_chars
@@ -473,10 +476,7 @@ def translate_document_by_questions(text):
         except Exception:
             translated = [translate_question_block_strict(block) for block in batch]
 
-        for source_block, translated_block in zip(batch, translated):
-            if not translation_kept_options(source_block, translated_block):
-                translated_block = translate_question_block_strict(source_block)
-            translated_blocks.append(translated_block)
+        translated_blocks.extend(translated)
 
         batch = []
         batch_chars = 0
