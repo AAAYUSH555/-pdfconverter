@@ -20,7 +20,7 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 # ==========================================
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = "llama-3.3-70b-versatile"
-GROQ_TIMEOUT_SECONDS = 120
+GROQ_TIMEOUT_SECONDS = int(os.getenv("GROQ_TIMEOUT_SECONDS", "90"))
 
 if GROQ_API_KEY and GROQ_API_KEY != "YOUR_GROQ_KEY_HERE":
     groq_client = Groq(api_key=GROQ_API_KEY, timeout=GROQ_TIMEOUT_SECONDS)
@@ -464,16 +464,18 @@ def translate_document_by_questions(text):
     translated_blocks = []
     batch = []
     batch_chars = 0
-    max_batch_chars = 30000
-    max_batch_blocks = 120
+    max_batch_chars = int(os.getenv("GROQ_BATCH_MAX_CHARS", "8000"))
+    max_batch_blocks = int(os.getenv("GROQ_BATCH_MAX_BLOCKS", "30"))
 
     def flush_batch():
         nonlocal batch, batch_chars
         if not batch:
             return
+        print(f"Translating batch: {len(batch)} blocks, {batch_chars} chars", flush=True)
         try:
             translated = translate_question_batch(batch)
-        except Exception:
+        except Exception as e:
+            print(f"Batch translation failed, falling back to strict per-question translation: {e}", flush=True)
             translated = [translate_question_block_strict(block) for block in batch]
 
         translated_blocks.extend(translated)
