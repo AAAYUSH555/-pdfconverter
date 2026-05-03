@@ -494,6 +494,31 @@ def translate_document_by_questions(text):
     return "\n\n".join(translated_blocks)
 
 
+def translate_blocks_with_fallback(blocks):
+    try:
+        return translate_question_batch(blocks)
+    except Exception as e:
+        print(f"Chunk translation failed, falling back to strict per-question translation: {e}", flush=True)
+        return [translate_question_block_strict(block) for block in blocks]
+
+
+def build_translation_chunk(blocks, start_index, max_blocks=10, max_chars=4000):
+    chunk = []
+    chunk_chars = 0
+    index = start_index
+
+    while index < len(blocks) and len(chunk) < max_blocks:
+        block = blocks[index]
+        block_len = len(block)
+        if chunk and chunk_chars + block_len > max_chars:
+            break
+        chunk.append(block)
+        chunk_chars += block_len
+        index += 1
+
+    return chunk, index
+
+
 def get_overlay_operations(doc):
     operations = []
     translation_sources = []
@@ -685,6 +710,41 @@ def translate_text():
     except Exception as e:
         print(f"AI Translation Error: {str(e)}")
         return jsonify({"error": f"AI Translation Error: {str(e)}"}), 500
+
+
+@app.route('/translate_chunk', methods=['POST'])
+def translate_chunk():
+    if groq_client is None:
+        return jsonify({"error": "Groq API not initialized. Check your GROQ_API_KEY in environment variables."}), 400
+
+    data = request.json or {}
+    text = data.get("text", "")
+    start_index = int(data.get("start_index", 0))
+
+    if not text.strip():
+        return jsonify({"error": "No text provided"}), 400
+
+    try:
+        blocks = get_question_blocks(text)
+        if not blocks:
+            blocks = [text]
+
+        if start_index < 0 or start_index > len(blocks):
+            return jsonify({"error": "Invalid translation chunk index."}), 400
+
+        chunk, next_index = build_translation_chunk(blocks, start_index)
+        print(f"Translating chunk: {start_index}-{next_index} of {len(blocks)}", flush=True)
+        translated_blocks = translate_blocks_with_fallback(chunk) if chunk else []
+
+        return jsonify({
+            "bengali_text": "\n\n".join(translated_blocks),
+            "next_index": next_index,
+            "total_blocks": len(blocks),
+            "done": next_index >= len(blocks),
+        })
+    except Exception as e:
+        print(f"AI Translation Chunk Error: {str(e)}")
+        return jsonify({"error": f"AI Translation Chunk Error: {str(e)}"}), 500
 def normalize_pdf_text(text):
     """Normalize common punctuation while preserving Bengali/Unicode text."""
     replacements = {
