@@ -122,28 +122,37 @@ document.addEventListener('DOMContentLoaded', () => {
         showLoader('Groq is translating to Bengali...');
 
         try {
-            const response = await fetch('/translate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ text })
-            });
+            bengaliTextArea.value = '';
+            let startIndex = 0;
+            let done = false;
+            let translatedParts = [];
 
-            if (!response.ok) {
-                const errorText = await response.text();
-                if (errorText.includes('<html>')) {
-                    throw new Error(`Server Error (${response.status}): The server returned an HTML page. This might be a timeout or a crash.`);
+            while (!done) {
+                const response = await fetch('/translate_chunk', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text, start_index: startIndex })
+                });
+
+                if (!response.ok) {
+                    throw new Error(await parseErrorResponse(response, 'Translation failed'));
                 }
-                const errData = JSON.parse(errorText);
-                throw new Error(errData.error || 'Translation failed');
-            }
 
-            const data = await response.json();
-            if (data.error) {
-                const msg = data.traceback ? `${data.error}\n\nTraceback:\n${data.traceback}` : data.error;
-                throw new Error(msg);
-            }
+                const data = await response.json();
+                if (data.error) {
+                    const msg = data.traceback ? `${data.error}\n\nTraceback:\n${data.traceback}` : data.error;
+                    throw new Error(msg);
+                }
 
-            bengaliTextArea.value = data.bengali_text;
+                if (data.bengali_text) {
+                    translatedParts.push(data.bengali_text);
+                    bengaliTextArea.value = translatedParts.join('\n\n');
+                }
+
+                startIndex = data.next_index;
+                done = data.done;
+                loaderMsg.textContent = `Groq is translating to Bengali... ${Math.min(startIndex, data.total_blocks)} / ${data.total_blocks}`;
+            }
         } catch (err) {
             alert('Error: ' + err.message);
         } finally {
@@ -309,6 +318,19 @@ document.addEventListener('DOMContentLoaded', () => {
     function hideLoader() {
         loader.classList.remove('fade-in');
         loader.classList.add('hidden');
+    }
+
+    async function parseErrorResponse(response, fallbackMessage) {
+        const errorText = await response.text();
+        if (errorText.toLowerCase().includes('<html')) {
+            return `Server Error (${response.status}) from ${response.url}: Render returned an HTML error page. The request likely timed out, crashed, or the deployed start command is not using the current Procfile.`;
+        }
+        try {
+            const errData = JSON.parse(errorText);
+            return errData.error || fallbackMessage;
+        } catch (e) {
+            return errorText || fallbackMessage;
+        }
     }
 
     window.copyText = (areaId) => {
