@@ -333,19 +333,25 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    window.copyText = (areaId) => {
+    window.copyText = (areaId, btn) => {
         const area = document.getElementById(areaId);
-        area.select();
-        document.execCommand('copy');
-        
-        // Show temporary feedback on button
-        const btn = event.target;
-        const originalText = btn.textContent;
-        btn.textContent = 'Copied!';
-        btn.style.color = 'var(--acc-cyan)';
-        setTimeout(() => {
-            btn.textContent = originalText;
-            btn.style.color = '';
-        }, 2000);
+        const text = area.value;
+        if (!text) return;
+
+        // Modern async Clipboard API (replaces deprecated execCommand)
+        navigator.clipboard.writeText(text).then(() => {
+            if (!btn) return;
+            const originalText = btn.textContent;
+            btn.textContent = 'Copied!';
+            btn.style.color = 'var(--acc-cyan)';
+            setTimeout(() => {
+                btn.textContent = originalText;
+                btn.style.color = '';
+            }, 2000);
+        }).catch(() => {
+            // Fallback for insecure contexts (HTTP)
+            area.select();
+            document.execCommand('copy');
+        });
     };
 });
