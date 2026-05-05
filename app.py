@@ -365,10 +365,22 @@ def translate_lines_to_bengali(lines):
     )
     content = chat_completion.choices[0].message.content.strip()
     content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content, flags=re.IGNORECASE | re.MULTILINE).strip()
-    translated = json.loads(content)
-    if not isinstance(translated, list) or len(translated) != len(lines):
-        raise Exception("Groq returned an invalid translation list.")
-    return [str(item).strip() for item in translated]
+    try:
+        translated = json.loads(content)
+    except json.JSONDecodeError:
+        # Try to extract a JSON array from partial/malformed responses
+        start = content.find('[')
+        end = content.rfind(']')
+        if start >= 0 and end > start:
+            translated = json.loads(content[start:end + 1])
+        else:
+            raise Exception("Groq returned an un-parseable translation response.")
+    if not isinstance(translated, list):
+        raise Exception("Groq returned a non-list translation response.")
+    # Pad with empty strings if Groq returned fewer items than requested
+    while len(translated) < len(lines):
+        translated.append("")
+    return [str(item).strip() for item in translated[:len(lines)]]
 
 
 def extract_json_array(text):
@@ -745,6 +757,8 @@ def translate_chunk():
     except Exception as e:
         print(f"AI Translation Chunk Error: {str(e)}")
         return jsonify({"error": f"AI Translation Chunk Error: {str(e)}"}), 500
+
+
 def normalize_pdf_text(text):
     """Normalize common punctuation while preserving Bengali/Unicode text."""
     replacements = {
@@ -844,6 +858,8 @@ def measure_multicell_height(pdf, width, line_height, text, font_family, font_si
 
 
 def write_wrapped_text(pdf, x, y, width, line_height, text, font_family, font_size):
+    """Write wrapped text at (x, y). Cursor is NOT advanced by this call;
+    callers manage current_y themselves to avoid double-advance."""
     pdf.set_xy(x, y)
     pdf.set_font(font_family, size=font_size)
     pdf.multi_cell(
@@ -853,7 +869,7 @@ def write_wrapped_text(pdf, x, y, width, line_height, text, font_family, font_si
         border=0,
         align='L',
         new_x=XPos.LEFT,
-        new_y=YPos.NEXT,
+        new_y=YPos.TOP,   # Keep cursor at the top of this cell — caller advances Y
         wrapmode=WrapMode.CHAR,
     )
 
@@ -899,13 +915,17 @@ def render_standard_pdf(pdf, english_text, bengali_text, english_font, bengali_f
     width = pdf.w - (margin * 2)
     line_height = 5
 
-    pdf.set_font(bengali_font, "B" if bengali_font == "helvetica" else "", 12)
-    pdf.cell(0, 8, "Bengali Translation", ln=True)
+    # Bengali section
+    pdf.set_font(bengali_font, "", 12)
+    pdf.set_xy(margin, pdf.get_y())
+    pdf.cell(width, 8, "Bengali Translation", border=0, new_x=XPos.LEFT, new_y=YPos.NEXT)
     write_wrapped_text(pdf, margin, pdf.get_y(), width, line_height, bengali_text, bengali_font, 10)
 
     pdf.add_page()
-    pdf.set_font(english_font, "B" if english_font == "helvetica" else "", 12)
-    pdf.cell(0, 8, "English Reference", ln=True)
+    # English section
+    pdf.set_font(english_font, "B", 12)
+    pdf.set_xy(margin, pdf.get_y())
+    pdf.cell(width, 8, "English Reference", border=0, new_x=XPos.LEFT, new_y=YPos.NEXT)
     write_wrapped_text(pdf, margin, pdf.get_y(), width, line_height, english_text, english_font, 10)
 
 
@@ -953,9 +973,9 @@ def generate_pdf():
     english_font = "helvetica"
     bengali_font = "Bengali"
     
-    # Title
+    # Title — written first so get_y() in render_* sees correct starting position
     pdf.set_font("helvetica", "B", 14)
-    pdf.cell(0, 8, "English - Bengali Translation", ln=True, align='C')
+    pdf.cell(0, 8, "English - Bengali Translation", border=0, align='C', new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.ln(4)
 
     if layout == "standard":
