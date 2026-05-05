@@ -10,6 +10,7 @@
     --text-primary: #f8fafc;
     --text-secondary: #94a3b8;
     --text-tertiary: #64748b;
+    --text-dim: #64748b;       /* alias used in inline HTML styles */
     --font-main: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
@@ -48,6 +49,16 @@ body {
     to { transform: rotate(360deg); }
 }
 
+/* Scale-in: used by JS when a file is selected */
+@keyframes scaleIn {
+    from { opacity: 0; transform: scale(0.92); }
+    to   { opacity: 1; transform: scale(1); }
+}
+
+.scale-in {
+    animation: scaleIn 0.35s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
 header {
     text-align: center;
     margin-bottom: 5rem;
@@ -73,6 +84,12 @@ h1 {
     font-weight: 400;
     max-width: 600px;
     margin: 0 auto;
+}
+
+.file-limit {
+    font-size: 0.82rem;
+    color: var(--text-tertiary);
+    margin-top: 0.4rem;
 }
 
 /* --- Clean Modern Card --- */
@@ -334,6 +351,13 @@ textarea:focus {
     z-index: 1000;
 }
 
+.loader-content {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+}
+
 .spinner {
     width: 32px;
     height: 32px;
@@ -372,6 +396,13 @@ textarea:focus {
     display: flex;
     flex-direction: column;
     padding: 2rem;
+}
+
+.modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.5rem;
 }
 
 .modal-header h2 {
